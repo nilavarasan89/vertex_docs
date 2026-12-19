@@ -1,12 +1,12 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/file_type_registry.dart';
 import '../../core/navigation/universal_document_opener.dart';
-import '../../core/services/download_service.dart';
 import '../../core/theme/jm_editor_theme.dart';
 import '../../core/utils/file_utils.dart';
 import '../../features/documents/models/document_model.dart';
@@ -778,23 +778,27 @@ class UniversalOperationSuccessScreen extends StatelessWidget {
 
   Future<void> _handleSaveCopy(BuildContext context, File file) async {
     try {
-      final result = await DownloadService.saveToDownloads(
-        sourcePath: file.path,
-        preferredFileName: document.fileName,
-        mimeType: DownloadService.inferMimeType(document.fileName),
-      );
-      if (!result.success) {
-        throw Exception(result.message ?? 'Unable to save to Downloads.');
+      Directory? targetDir;
+      if (Platform.isAndroid) {
+        targetDir = Directory('/storage/emulated/0/Download');
+        if (!targetDir.existsSync()) {
+          targetDir = await getExternalStorageDirectory();
+        }
+      } else {
+        targetDir = await getApplicationDocumentsDirectory();
       }
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Saved to Downloads: ${result.displayName ?? document.fileName}',
+
+      if (targetDir != null && targetDir.existsSync()) {
+        final targetPath = '${targetDir.path}/${document.fileName}';
+        await file.copy(targetPath);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Copy saved to: $targetPath'),
+              backgroundColor: JmEditorTheme.emerald,
             ),
-            backgroundColor: JmEditorTheme.emerald,
-          ),
-        );
+          );
+        }
       }
     } catch (e) {
       if (context.mounted) {

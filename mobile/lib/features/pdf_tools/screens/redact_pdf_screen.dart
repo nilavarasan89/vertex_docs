@@ -146,12 +146,12 @@ class _RedactPdfScreenState extends State<RedactPdfScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surfaceCardColor(context),
+        backgroundColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: Row(
           children: [
-            const Icon(Icons.shield_outlined, color: AppColors.forestGreen, size: 24),
-            const SizedBox(width: 10),
+            Icon(Icons.shield_outlined, color: AppColors.forestGreen, size: 24),
+            SizedBox(width: 10),
             Expanded(
               child: Text(
                 'Confirm Redaction',
@@ -164,29 +164,27 @@ class _RedactPdfScreenState extends State<RedactPdfScreen> {
             ),
           ],
         ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Redaction is irreversible and permanent. Both visible raster pixels and underlying content stream characters are purged.',
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.4,
-                  color: AppColors.textColor(context),
-                ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Redaction is irreversible and permanent. Both visible raster pixels and underlying content stream characters are purged.',
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.4,
+                color: AppColors.textColor(context),
               ),
-              const SizedBox(height: 12),
-              Text(
-                'The original document is preserved. A sanitized copy will be saved to your Local Vault.',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: AppColors.textSecondaryColor(context),
-                ),
+            ),
+            SizedBox(height: 12),
+            Text(
+              'The original document is preserved. A sanitized copy will be saved to your Local Vault.',
+              style: TextStyle(
+                fontSize: 12,
+                color: AppColors.textSecondaryColor(context),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -302,8 +300,7 @@ class _RedactPdfScreenState extends State<RedactPdfScreen> {
         subtitle: 'Permanently blackout confidential text and areas',
       ),
       body: SingleChildScrollView(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/file_type_registry.dart';
 import '../../documents/providers/document_provider.dart';
 import '../services/local_pdf_service.dart';
 import '../widgets/fixed_bottom_action_bar.dart';
@@ -70,32 +69,12 @@ class _HtmlToPdfScreenState extends State<HtmlToPdfScreen>
 
   Future<void> _pickHtmlFile() async {
     final files = await FilePicker.pickFiles(
-      type: FileType.any,
+      type: FileType.custom,
+      allowedExtensions: ['html', 'htm'],
     );
     if (files.isNotEmpty && files.first.path != null) {
-      final pf = files.first;
-      final f = File(pf.path!);
-      var ext = (pf.extension ?? '').trim().toLowerCase();
-      if (ext.isEmpty && pf.name.contains('.')) {
-        ext = pf.name.split('.').last.toLowerCase();
-      }
-      if (ext != 'html' && ext != 'htm') {
-        final detected = await FileTypeRegistry.detectExtensionFromFile(f);
-        if (detected == 'html' || detected == 'htm') {
-          ext = detected!;
-        } else {
-          if (mounted) {
-            setState(() {
-              _errorMessage = 'Please select a valid .html or .htm file.';
-            });
-          }
-          return;
-        }
-      }
-      final effectiveName = pf.name.toLowerCase().endsWith('.$ext')
-          ? pf.name
-          : '${pf.name}.$ext';
-      await _loadFile(f, effectiveName);
+      final f = File(files.first.path!);
+      await _loadFile(f, files.first.name);
     }
   }
 

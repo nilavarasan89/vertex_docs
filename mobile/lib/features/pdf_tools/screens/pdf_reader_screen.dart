@@ -1,10 +1,8 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:printing/printing.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../services/pdf_reader_service.dart';
@@ -54,16 +52,6 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   String _currentPageText = '';
   bool _isLoadingText = false;
 
-  // Lazy PDF page rendering state & bounded cache
-  Uint8List? _pdfBytes;
-  final Map<int, Uint8List> _pageImages = {};
-  final Set<int> _renderingPages = {};
-  final Map<int, String> _renderErrors = {};
-  final Map<int, Size> _pageSizes = {};
-  final ScrollController _scrollController = ScrollController();
-  final TransformationController _pinchZoomController = TransformationController();
-  static const int _maxCachedPages = 12;
-
   @override
   void initState() {
     super.initState();
@@ -80,8 +68,6 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
   @override
   void dispose() {
     _searchController.dispose();
-    _scrollController.dispose();
-    _pinchZoomController.dispose();
     super.dispose();
   }
 
@@ -103,25 +89,11 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
       _fileSize = file.existsSync() ? file.lengthSync() : 0;
       _searchResults.clear();
       _isSearching = false;
-      _pdfBytes = null;
-      _pageImages.clear();
-      _renderingPages.clear();
-      _renderErrors.clear();
-      _pageSizes.clear();
-      _pinchZoomController.value = Matrix4.identity();
     });
 
     try {
-      final bytes = await file.readAsBytes();
       final doc = await PdfReaderService.loadDocument(file, password: password);
       final count = doc.pages.count > 0 ? doc.pages.count : 1;
-      final sizes = <int, Size>{};
-      for (int i = 0; i < doc.pages.count; i++) {
-        final s = doc.pages[i].size;
-        if (s.width > 0 && s.height > 0) {
-          sizes[i + 1] = Size(s.width, s.height);
-        }
-      }
       doc.dispose();
 
       // Restore reading progress
@@ -144,13 +116,10 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
 
       if (mounted) {
         setState(() {
-          _pdfBytes = bytes;
           _pageCount = count;
           _currentPage = initialPage;
           _bookmarks = bm;
-          _pageSizes.addAll(sizes);
         });
-        _ensurePageRendered(initialPage);
         _fetchPageText(initialPage);
         _loadRecents();
       }
@@ -229,67 +198,12 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
     }
   }
 
-  Future<void> _ensurePageRendered(int pageNumber) async {
-    if (_pdfBytes == null || pageNumber < 1 || pageNumber > _pageCount) return;
-    if (_pageImages.containsKey(pageNumber) || _renderingPages.contains(pageNumber)) {
-      return;
-    }
-    _renderingPages.add(pageNumber);
-    _renderErrors.remove(pageNumber);
-
-    try {
-      await for (final page in Printing.raster(
-        _pdfBytes!,
-        pages: [pageNumber - 1],
-        dpi: 140,
-      ).timeout(const Duration(seconds: 12))) {
-        final png = await page.toPng();
-        if (!mounted) return;
-        setState(() {
-          if (_pageImages.length >= _maxCachedPages) {
-            final evictKey = _pageImages.keys.firstWhere(
-              (k) => (k - _currentPage).abs() > 2,
-              orElse: () => _pageImages.keys.first,
-            );
-            _pageImages.remove(evictKey);
-          }
-          _pageImages[pageNumber] = png;
-          _renderingPages.remove(pageNumber);
-        });
-        return;
-      }
-      if (mounted) {
-        setState(() {
-          _renderingPages.remove(pageNumber);
-          _renderErrors[pageNumber] = 'Unable to rasterize page $pageNumber.';
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _renderingPages.remove(pageNumber);
-          _renderErrors[pageNumber] = 'Render failed for page $pageNumber: $e';
-        });
-      }
-    }
-  }
-
   void _onPageChanged(int page) {
     if (page < 1 || page > _pageCount) return;
     setState(() => _currentPage = page);
-    _ensurePageRendered(page);
     if (_selectedFile != null) {
       PdfReaderService.saveReadingProgress(_selectedFile!.path, page);
       _fetchPageText(page);
-    }
-    if (_isContinuousMode && _scrollController.hasClients && _pageCount > 1) {
-      final maxScroll = _scrollController.position.maxScrollExtent;
-      final target = ((page - 1) / (_pageCount - 1)) * maxScroll;
-      _scrollController.animateTo(
-        target.clamp(0.0, maxScroll),
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOut,
-      );
     }
   }
 
@@ -503,9 +417,14 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
     if (!mounted || choice == null) return;
 
     if (choice == PdfSourceChoice.localVault) {
-      final docs = await LocalVaultPdfPickerModal.show(context);
-      if (docs != null && docs.isNotEmpty && docs.first.storagePath != null) {
-        _loadFile(File(docs.first.storagePath!), docs.first.fileName, 'Local Vault');
+      final doc = await showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (_) => const LocalVaultPdfPickerModal(),
+      );
+      if (doc != null && doc.storagePath != null) {
+        _loadFile(File(doc.storagePath!), doc.title, 'Local Vault');
       }
     } else if (choice == PdfSourceChoice.deviceStorage) {
       final res = await FilePicker.pickFiles(
@@ -745,111 +664,22 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
       color: const Color(0xFFF3F4F6),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final defaultSize = _pageSizes[_currentPage] ?? const Size(595.0, 842.0);
-          final defaultAspect = defaultSize.width / (defaultSize.height > 0 ? defaultSize.height : 842.0);
+          const pageAspect = 595.0 / 842.0;
           final baseW = constraints.maxWidth - 32;
-          final baseH = baseW / defaultAspect;
+          final baseH = baseW / pageAspect;
 
           final canvasW = baseW * _zoomLevel;
           final canvasH = baseH * _zoomLevel;
 
           if (_isContinuousMode) {
-            return InteractiveViewer(
-              transformationController: _pinchZoomController,
-              minScale: 0.8,
-              maxScale: 3.5,
-              child: ListView.builder(
-                controller: _scrollController,
-                padding: const EdgeInsets.symmetric(vertical: 16),
-                itemCount: _pageCount,
-                itemBuilder: (context, index) {
-                  final pageNum = index + 1;
-                  final pSize = _pageSizes[pageNum] ?? const Size(595.0, 842.0);
-                  final pAspect = pSize.width / (pSize.height > 0 ? pSize.height : 842.0);
-                  final itemW = canvasW;
-                  final itemH = itemW / pAspect;
-                  _ensurePageRendered(pageNum);
-
-                  return Center(
-                    child: GestureDetector(
-                      onTap: () {
-                        if (_currentPage != pageNum) {
-                          setState(() => _currentPage = pageNum);
-                          _fetchPageText(pageNum);
-                        }
-                      },
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 16),
-                        width: itemW,
-                        height: itemH,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(8),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.1),
-                              blurRadius: 8,
-                              offset: const Offset(0, 3),
-                            ),
-                          ],
-                          border: Border.all(
-                            color: _currentPage == pageNum
-                                ? AppColors.primary
-                                : AppColors.border,
-                            width: _currentPage == pageNum ? 2 : 1,
-                          ),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(7),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              _buildRenderedPageContent(pageNum),
-                              Positioned(
-                                top: 8,
-                                right: 8,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.55),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    'Page $pageNum',
-                                    style: const TextStyle(fontSize: 10.5, color: Colors.white),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            );
-          } else {
-            _ensurePageRendered(_currentPage);
-            // Single page view with swipe gesture & pinch-to-zoom
-            return GestureDetector(
-              onHorizontalDragEnd: (details) {
-                if (details.primaryVelocity != null) {
-                  if (details.primaryVelocity! < -200 &&
-                      _currentPage < _pageCount) {
-                    _onPageChanged(_currentPage + 1);
-                  } else if (details.primaryVelocity! > 200 &&
-                      _currentPage > 1) {
-                    _onPageChanged(_currentPage - 1);
-                  }
-                }
-              },
-              child: InteractiveViewer(
-                transformationController: _pinchZoomController,
-                minScale: 0.8,
-                maxScale: 3.5,
-                child: Center(
+            return ListView.builder(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              itemCount: _pageCount,
+              itemBuilder: (context, index) {
+                final pageNum = index + 1;
+                return Center(
                   child: Container(
+                    margin: const EdgeInsets.only(bottom: 16),
                     width: canvasW,
                     height: canvasH,
                     decoration: BoxDecoration(
@@ -862,106 +692,162 @@ class _PdfReaderScreenState extends State<PdfReaderScreen> {
                           offset: const Offset(0, 3),
                         ),
                       ],
-                      border: Border.all(color: AppColors.primary, width: 2),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          _buildRenderedPageContent(_currentPage),
-                          Positioned(
-                            top: 8,
-                            right: 8,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.55),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                'Page $_currentPage / $_pageCount',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+                      border: Border.all(
+                        color: _currentPage == pageNum
+                            ? AppColors.primary
+                            : AppColors.border,
+                        width: _currentPage == pageNum ? 2 : 1,
                       ),
                     ),
+                    child: Stack(
+                      children: [
+                        Positioned(
+                          top: 12,
+                          right: 12,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.05),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                              child: Text(
+                                'Page $pageNum',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.black54,
+                                ),
+                              ),
+                          ),
+                        ),
+                        // Reader text representation
+                        Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.menu_book_rounded,
+                                  size: 40,
+                                  color: AppColors.primary.withValues(
+                                    alpha: 0.4,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _fileName ?? 'PDF Document',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: Colors.black87,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Tap View & Copy Text on top bar for selectable full-text inspection.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.grey.shade600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            );
+          } else {
+            // Single page view with swipe gesture
+            return GestureDetector(
+              onHorizontalDragEnd: (details) {
+                if (details.primaryVelocity != null) {
+                  if (details.primaryVelocity! < -200 &&
+                      _currentPage < _pageCount) {
+                    _onPageChanged(_currentPage + 1);
+                  } else if (details.primaryVelocity! > 200 &&
+                      _currentPage > 1) {
+                    _onPageChanged(_currentPage - 1);
+                  }
+                }
+              },
+              child: Center(
+                child: Container(
+                  width: canvasW,
+                  height: canvasH,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.1),
+                        blurRadius: 8,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                    border: Border.all(color: AppColors.primary, width: 2),
+                  ),
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        top: 12,
+                        right: 12,
+                        child: Text(
+                          'Page $_currentPage / $_pageCount',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black54,
+                          ),
+                        ),
+                      ),
+                      Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.auto_stories_rounded,
+                                size: 48,
+                                color: AppColors.primary.withValues(alpha: 0.5),
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                _fileName ?? 'Document',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16,
+                                  color: Colors.black87,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Swipe left/right or use navigation bar below to turn pages.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.grey.shade600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             );
           }
         },
-      ),
-    );
-  }
-
-  Widget _buildRenderedPageContent(int pageNum) {
-    final img = _pageImages[pageNum];
-    if (img != null) {
-      final imageWidget = Image.memory(
-        img,
-        fit: BoxFit.contain,
-        gaplessPlayback: true,
-      );
-      if (Theme.of(context).brightness == Brightness.dark) {
-        return ColorFiltered(
-          colorFilter: const ColorFilter.matrix(<double>[
-            -0.88, 0, 0, 0, 235,
-            0, -0.88, 0, 0, 235,
-            0, 0, -0.88, 0, 235,
-            0, 0, 0, 1, 0,
-          ]),
-          child: imageWidget,
-        );
-      }
-      return imageWidget;
-    }
-
-    final err = _renderErrors[pageNum];
-    if (err != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline_rounded, color: AppColors.error, size: 32),
-              const SizedBox(height: 8),
-              Text(
-                err,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 12, color: AppColors.error),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: () {
-                  _renderErrors.remove(pageNum);
-                  _ensurePageRendered(pageNum);
-                },
-                icon: const Icon(Icons.refresh_rounded, size: 16),
-                label: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return const Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          CircularProgressIndicator(strokeWidth: 2.5),
-          SizedBox(height: 8),
-          Text('Rendering page...', style: TextStyle(fontSize: 11.5, color: Colors.black54)),
-        ],
       ),
     );
   }

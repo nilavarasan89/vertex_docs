@@ -259,58 +259,13 @@ class CompressPdfEngine {
     for (final match in imageRegex.allMatches(latinString)) {
       try {
         final matchPos = match.start;
+        final dictStart = latinString.lastIndexOf('<<', matchPos);
+        final streamMatch = RegExp(r'stream\r?\n').firstMatch(latinString.substring(matchPos));
+        if (dictStart == -1 || streamMatch == null) continue;
 
-        // Walk backwards from matchPos to find the enclosing top-level '<<'
-        // rather than a nested dictionary like /DecodeParms << ... >>.
-        int depth = 0;
-        int dictStart = -1;
-        for (int i = matchPos - 1; i >= 1; i--) {
-          if (latinString.codeUnitAt(i) == 62 && latinString.codeUnitAt(i - 1) == 62) {
-            depth++;
-            i--;
-          } else if (latinString.codeUnitAt(i) == 60 && latinString.codeUnitAt(i - 1) == 60) {
-            if (depth == 0) {
-              dictStart = i - 1;
-              break;
-            }
-            depth--;
-            i--;
-          }
-        }
-        if (dictStart == -1) continue;
-
-        // Walk forward from dictStart to find the matching '>>'
-        int fwdDepth = 0;
-        int dictCloseEnd = -1;
-        for (int i = dictStart; i < latinString.length - 1; i++) {
-          if (latinString.codeUnitAt(i) == 60 && latinString.codeUnitAt(i + 1) == 60) {
-            fwdDepth++;
-            i++;
-          } else if (latinString.codeUnitAt(i) == 62 && latinString.codeUnitAt(i + 1) == 62) {
-            fwdDepth--;
-            i++;
-            if (fwdDepth == 0) {
-              dictCloseEnd = i + 1;
-              break;
-            }
-          }
-        }
-        if (dictCloseEnd == -1 || dictCloseEnd <= matchPos) continue;
-
-        // Ensure 'stream' immediately follows '>>' (only whitespace between)
-        final afterDict = latinString.substring(
-          dictCloseEnd,
-          (dictCloseEnd + 32).clamp(0, latinString.length),
-        );
-        final streamMatch = RegExp(r'^\s*stream\r?\n').firstMatch(afterDict);
-        if (streamMatch == null) continue;
-
-        final streamStart = dictCloseEnd + streamMatch.end;
-        final dictEnd = dictCloseEnd;
+        final streamStart = matchPos + streamMatch.end;
+        final dictEnd = matchPos + streamMatch.start;
         final dictText = latinString.substring(dictStart, dictEnd);
-
-        // Indirect /Length references (e.g., /Length 12 0 R) are handled by
-        // replacing them with an inline /Length <N> when re-encoding the stream.
 
         int width = 0;
         final wMatch = RegExp(r'/Width\s+(\d+)').firstMatch(dictText);
@@ -331,13 +286,6 @@ class CompressPdfEngine {
         if (streamLen > 0 && latinString.codeUnitAt(streamStart + streamLen - 1) == 13) streamLen--;
 
         if (streamLen <= 0 || (streamStart + streamLen) > bytes.length) continue;
-
-        // Prevent overlapping ranges
-        final blockEnd = endStreamIndex + 'endstream'.length;
-        final overlaps = list.any((existing) =>
-            !(blockEnd <= existing.dictStart ||
-              dictStart >= existing.streamEnd + 'endstream'.length));
-        if (overlaps) continue;
 
         final rawBytes = bytes.sublist(streamStart, streamStart + streamLen);
         list.add(_EmbeddedImageStream(
@@ -360,97 +308,48 @@ class CompressPdfEngine {
   /// Decodes raw uncompressed or Flate decompressed pixel samples into an Image object
   static img.Image? _decodeRawPixelData(Uint8List data, int width, int height, String dict) {
     try {
-      // Skip complex indexed/separation/deviceN color spaces that cannot be
-      // safely interpreted as raw 8-bit RGB/Gray/CMYK samples.
-      if (dict.contains('/Indexed') ||
-          dict.contains('/Separation') ||
-          dict.contains('/DeviceN')) {
-        return null;
-      }
+      final isGray = dict.contains('/DeviceGray');
+      final isCmyk = dict.contains('/DeviceCMYK');
+      final hasPredictor = dict.contains('/Predictor');
 
-      final isGray = dict.contains('/DeviceGray') ||
-          (dict.contains('/ICCBased') && RegExp(r'/N\s+1\b').hasMatch(dict));
-      final isCmyk = dict.contains('/DeviceCMYK') ||
-          (dict.contains('/ICCBased') && RegExp(r'/N\s+4\b').hasMatch(dict));
-      final predictorMatch = RegExp(r'/Predictor\s+(\d+)').firstMatch(dict);
-      final predictor = predictorMatch != null ? int.tryParse(predictorMatch.group(1)!) ?? 1 : 1;
-      final isPngPredictor = predictor >= 10;
-
-      if (width <= 0 || height <= 0) return null;
-      final int w = width;
-      final int h = height;
-      final int bpp = isGray ? 1 : (isCmyk ? 4 : 3);
-      final int stride = w * bpp;
-
-      // Unfilter PNG predictor scanlines (Predictor 10-15) if present
-      Uint8List pixels;
-      if (isPngPredictor) {
-        if (data.length < h * (stride + 1)) return null;
-        pixels = Uint8List(h * stride);
-        for (int y = 0; y < h; y++) {
-          final rowIn = y * (stride + 1);
-          final filterType = data[rowIn];
-          final rowOut = y * stride;
-          final prevOut = (y - 1) * stride;
-          for (int i = 0; i < stride; i++) {
-            final raw = data[rowIn + 1 + i];
-            final a = i >= bpp ? pixels[rowOut + i - bpp] : 0;
-            final b = y > 0 ? pixels[prevOut + i] : 0;
-            final c = (y > 0 && i >= bpp) ? pixels[prevOut + i - bpp] : 0;
-            int val;
-            switch (filterType) {
-              case 0:
-                val = raw;
-                break;
-              case 1:
-                val = (raw + a) & 0xFF;
-                break;
-              case 2:
-                val = (raw + b) & 0xFF;
-                break;
-              case 3:
-                val = (raw + ((a + b) >> 1)) & 0xFF;
-                break;
-              case 4:
-                final p = a + b - c;
-                final pa = (p - a).abs();
-                final pb = (p - b).abs();
-                final pc = (p - c).abs();
-                final pr = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
-                val = (raw + pr) & 0xFF;
-                break;
-              default:
-                return null;
-            }
-            pixels[rowOut + i] = val;
-          }
-        }
-      } else {
-        if (data.length < h * stride) return null;
-        pixels = data;
-      }
+      int w = width > 0 ? width : 100;
+      int bytesPerPixel = isGray ? 1 : (isCmyk ? 4 : 3);
+      int h = height > 0
+          ? height
+          : (data.length ~/ (w * bytesPerPixel + (hasPredictor ? 1 : 0))).clamp(1, 4000);
 
       final image = img.Image(width: w, height: h);
+
       int byteIdx = 0;
       for (int y = 0; y < h; y++) {
+        if (hasPredictor && byteIdx < data.length) {
+          byteIdx++;
+        }
         for (int x = 0; x < w; x++) {
           if (isGray) {
-            final g = pixels[byteIdx++];
-            image.setPixelRgb(x, y, g, g, g);
+            if (byteIdx < data.length) {
+              final g = data[byteIdx++];
+              image.setPixelRgb(x, y, g, g, g);
+            }
           } else if (isCmyk) {
-            final c = pixels[byteIdx++] / 255.0;
-            final m = pixels[byteIdx++] / 255.0;
-            final yC = pixels[byteIdx++] / 255.0;
-            final k = pixels[byteIdx++] / 255.0;
-            final r = (255 * (1 - c) * (1 - k)).round().clamp(0, 255);
-            final g = (255 * (1 - m) * (1 - k)).round().clamp(0, 255);
-            final b = (255 * (1 - yC) * (1 - k)).round().clamp(0, 255);
-            image.setPixelRgb(x, y, r, g, b);
+            if (byteIdx + 3 < data.length) {
+              final c = data[byteIdx++] / 255.0;
+              final m = data[byteIdx++] / 255.0;
+              final yC = data[byteIdx++] / 255.0;
+              final k = data[byteIdx++] / 255.0;
+              final r = (255 * (1 - c) * (1 - k)).round().clamp(0, 255);
+              final g = (255 * (1 - m) * (1 - k)).round().clamp(0, 255);
+              final b = (255 * (1 - yC) * (1 - k)).round().clamp(0, 255);
+              image.setPixelRgb(x, y, r, g, b);
+            }
           } else {
-            final r = pixels[byteIdx++];
-            final g = pixels[byteIdx++];
-            final b = pixels[byteIdx++];
-            image.setPixelRgb(x, y, r, g, b);
+            // RGB
+            if (byteIdx + 2 < data.length) {
+              final r = data[byteIdx++];
+              final g = data[byteIdx++];
+              final b = data[byteIdx++];
+              image.setPixelRgb(x, y, r, g, b);
+            }
           }
         }
       }
@@ -460,25 +359,23 @@ class CompressPdfEngine {
     }
   }
 
-  /// Recalculates cross reference byte offsets for all objects in the modified PDF.
-  /// Returns null if the PDF uses compressed XRef streams (PDF 1.5+) without a traditional trailer.
-  static Uint8List? _rebuildXrefTable(List<int> bytes) {
+  /// Recalculates cross reference byte offsets for all objects in the modified PDF
+  static Uint8List _rebuildXrefTable(List<int> bytes) {
     final latin = latin1.decode(bytes, allowInvalid: true);
     final objRegex = RegExp(r'(\d+)\s+(\d+)\s+obj');
     final matches = objRegex.allMatches(latin).toList();
-    if (matches.isEmpty) return null;
+    if (matches.isEmpty) return Uint8List.fromList(bytes);
 
     final trailerIdx = latin.lastIndexOf('trailer');
-    if (trailerIdx == -1) return null;
-
     String trailerDict = '';
-    final trailerPart = latin.substring(trailerIdx);
-    final startDict = trailerPart.indexOf('<<');
-    final endDict = trailerPart.indexOf('>>');
-    if (startDict != -1 && endDict != -1) {
-      trailerDict = trailerPart.substring(startDict, endDict + 2);
+    if (trailerIdx != -1) {
+      final trailerPart = latin.substring(trailerIdx);
+      final startDict = trailerPart.indexOf('<<');
+      final endDict = trailerPart.indexOf('>>');
+      if (startDict != -1 && endDict != -1) {
+        trailerDict = trailerPart.substring(startDict, endDict + 2);
+      }
     }
-    if (!trailerDict.contains('/Root')) return null;
 
     final offsetMap = <int, int>{};
     int maxObjNum = 0;
@@ -505,8 +402,12 @@ class CompressPdfEngine {
 
     final xrefOffset = cleanBody.length + 2;
     sb.write('trailer\r\n');
-    final updatedTrailer = trailerDict.replaceAll(RegExp(r'/Size\s+\d+'), '/Size ${maxObjNum + 1}');
-    sb.write('$updatedTrailer\r\n');
+    if (trailerDict.isNotEmpty) {
+      final updatedTrailer = trailerDict.replaceAll(RegExp(r'/Size\s+\d+'), '/Size ${maxObjNum + 1}');
+      sb.write('$updatedTrailer\r\n');
+    } else {
+      sb.write('<< /Size ${maxObjNum + 1} >>\r\n');
+    }
     sb.write('startxref\r\n');
     sb.write('$xrefOffset\r\n');
     sb.write('%%EOF\r\n');
@@ -537,247 +438,144 @@ class CompressPdfEngine {
       pageCount: pageCount,
     );
 
-    // 2. Adaptive Quality & DPI Calculation + Iterative Target-Size Tiers
-    int baseDpi = config.advanced.targetDpi;
-    int baseQuality = config.advanced.jpegQuality;
+    // 2. Adaptive Quality & DPI Calculation
+    int targetDpi = config.advanced.targetDpi;
+    int jpegQuality = config.advanced.jpegQuality;
 
     if (config.targetSizeBytes != null && config.targetSizeBytes! < originalSize) {
       final ratio = config.targetSizeBytes! / originalSize;
       if (ratio < 0.35) {
-        baseDpi = 96;
-        baseQuality = 42;
+        targetDpi = 96;
+        jpegQuality = 42;
       } else if (ratio < 0.65) {
-        baseDpi = 120;
-        baseQuality = 60;
+        targetDpi = 120;
+        jpegQuality = 60;
       }
     }
 
-    // Build iterative compression passes when a target size is requested
-    // Note: Grayscale is ONLY enabled when explicitly selected by the user.
-    final useGray = config.advanced.convertToGrayscale;
-    final passes = <({int dpi, int quality, bool grayscale})>[
-      (dpi: baseDpi, quality: baseQuality, grayscale: useGray),
-    ];
-    if (config.targetSizeBytes != null && config.targetSizeBytes! < originalSize) {
-      if (baseDpi > 110) {
-        passes.add((dpi: 110, quality: 52, grayscale: useGray));
+    // 3. Image Optimization in PDF Byte Stream (Bypassed if Lossless Optimization is Selected)
+    Uint8List workingBytes = originalBytes;
+    int imagesOptimized = 0;
+
+    if (!config.advanced.losslessOptimization && config.advanced.optimizeImages && imageStreams.isNotEmpty) {
+      // Sort in descending order of dictStart to safely splice bytes
+      imageStreams.sort((a, b) => b.dictStart.compareTo(a.dictStart));
+      final bufferList = List<int>.from(workingBytes);
+
+      for (final item in imageStreams) {
+        try {
+          img.Image? decoded;
+          if (item.isJpg) {
+            decoded = img.decodeJpg(item.streamBytes);
+          } else if (item.isFlate) {
+            Uint8List? decompressed;
+            try {
+              decompressed = Uint8List.fromList(zlib.decode(item.streamBytes));
+            } catch (_) {
+              try {
+                decompressed = Uint8List.fromList(ZLibDecoder().decodeBytes(item.streamBytes));
+              } catch (_) {}
+            }
+            if (decompressed != null && decompressed.isNotEmpty) {
+              decoded = _decodeRawPixelData(decompressed, item.width, item.height, item.dictText);
+            }
+          }
+
+          if (decoded != null) {
+            img.Image processed = decoded;
+
+            // Grayscale conversion if requested
+            if (config.advanced.convertToGrayscale) {
+              processed = img.grayscale(processed);
+            }
+
+            // Downsample if enabled
+            if (config.advanced.enableDownsampling) {
+              // Calculate max dimension based on targetDpi
+              // A4 height is roughly 11.69 inches
+              final maxDim = ((11.69) * targetDpi).round();
+              if (processed.width > maxDim || processed.height > maxDim) {
+                if (processed.width >= processed.height) {
+                  processed = img.copyResize(processed, width: maxDim, interpolation: img.Interpolation.linear);
+                } else {
+                  processed = img.copyResize(processed, height: maxDim, interpolation: img.Interpolation.linear);
+                }
+              }
+            }
+
+            final encodedJpg = Uint8List.fromList(img.encodeJpg(processed, quality: jpegQuality));
+
+            // Substitute if smaller or if converted to grayscale
+            if (encodedJpg.length < item.streamBytes.length || config.advanced.convertToGrayscale) {
+              var newDict = item.dictText
+                  .replaceAll(RegExp(r'/Filter\s*(\[[^\]]*\]|/[A-Za-z0-9]+)'), '/Filter /DCTDecode')
+                  .replaceAll(RegExp(r'/Width\s+\d+'), '/Width ${processed.width}')
+                  .replaceAll(RegExp(r'/Height\s+\d+'), '/Height ${processed.height}')
+                  .replaceAll(RegExp(r'/Length\s+\d+'), '/Length ${encodedJpg.length}');
+
+              if (config.advanced.convertToGrayscale) {
+                if (newDict.contains('/ColorSpace')) {
+                  newDict = newDict.replaceAll(RegExp(r'/ColorSpace\s*/[A-Za-z0-9]+'), '/ColorSpace /DeviceGray');
+                } else {
+                  newDict = newDict.replaceFirst('<<', '<< /ColorSpace /DeviceGray ');
+                }
+              }
+
+              final newDictBytes = latin1.encode(newDict);
+              final newBlock = [
+                ...newDictBytes,
+                ...'stream\r\n'.codeUnits,
+                ...encodedJpg,
+                ...'\r\nendstream'.codeUnits,
+              ];
+
+              bufferList.replaceRange(item.dictStart, item.streamEnd + 'endstream'.length, newBlock);
+              imagesOptimized++;
+            }
+          }
+        } catch (_) {}
       }
-      passes.add((dpi: 85, quality: 38, grayscale: useGray));
-      passes.add((dpi: 72, quality: 26, grayscale: useGray));
-      passes.add((dpi: 56, quality: 20, grayscale: useGray));
-      passes.add((dpi: 42, quality: 16, grayscale: useGray));
-      passes.add((dpi: 32, quality: 12, grayscale: useGray));
+
+      if (imagesOptimized > 0) {
+        workingBytes = _rebuildXrefTable(bufferList);
+      }
     }
 
     doc.dispose();
 
-    // Helper: Validate candidate PDF bytes without re-inflating already compressed streams
-    Future<bool> isValidPdfBytes(List<int> candidateBytes) async {
-      sf.PdfDocument? vDoc;
-      try {
-        vDoc = sf.PdfDocument(inputBytes: candidateBytes);
-        return vDoc.pages.count == pageCount;
-      } catch (_) {
-        return false;
-      } finally {
-        vDoc?.dispose();
-      }
+    // 4. Structural Re-encoding & Stream Compaction via Syncfusion
+    final workingDoc = sf.PdfDocument(inputBytes: workingBytes);
+
+    // Apply metadata stripping if enabled
+    if (config.advanced.removeMetadata) {
+      workingDoc.documentInformation.title = '';
+      workingDoc.documentInformation.author = '';
+      workingDoc.documentInformation.subject = '';
+      workingDoc.documentInformation.keywords = '';
+      workingDoc.documentInformation.creator = '';
+      workingDoc.documentInformation.producer = 'Vertex Docs Mobile';
     }
 
-    // Helper: Structural Re-encoding & Stream Compaction via Syncfusion (with safe fallback)
-    Future<List<int>?> trySyncfusionCompress(Uint8List sourceBytes) async {
-      sf.PdfDocument? wDoc;
-      sf.PdfDocument? vDoc;
-      try {
-        wDoc = sf.PdfDocument(inputBytes: sourceBytes);
-        wDoc.fileStructure.incrementalUpdate = false;
-        wDoc.fileStructure.crossReferenceType =
-            sf.PdfCrossReferenceType.crossReferenceTable;
-        if (config.advanced.removeMetadata) {
-          wDoc.documentInformation.title = '';
-          wDoc.documentInformation.author = '';
-          wDoc.documentInformation.subject = '';
-          wDoc.documentInformation.keywords = '';
-          wDoc.documentInformation.creator = '';
-          wDoc.documentInformation.producer = 'Vertex Docs Mobile';
-        }
-        wDoc.compressionLevel = config.preset == CompressionPreset.low
-            ? sf.PdfCompressionLevel.normal
-            : sf.PdfCompressionLevel.best;
-        final saved = await wDoc.save();
-        vDoc = sf.PdfDocument(inputBytes: saved);
-        if (vDoc.pages.count == pageCount) {
-          return saved;
-        }
-        return null;
-      } catch (_) {
-        return null;
-      } finally {
-        wDoc?.dispose();
-        vDoc?.dispose();
-      }
+    // Compression level
+    workingDoc.compressionLevel = config.preset == CompressionPreset.low
+        ? sf.PdfCompressionLevel.normal
+        : sf.PdfCompressionLevel.best;
+
+    final compressedBytes = await workingDoc.save();
+    workingDoc.dispose();
+
+    // 5. Validation Check: Reopen output and verify structure and page count
+    final validationDoc = sf.PdfDocument(inputBytes: compressedBytes);
+    final outputPageCount = validationDoc.pages.count;
+    validationDoc.dispose();
+
+    if (outputPageCount != pageCount) {
+      throw FormatException('Validation failed: Output page count ($outputPageCount) does not match original ($pageCount).');
     }
 
-    // Normalize PDF 1.5+ XRef streams into standard XRef tables if needed so
-    // embedded image stream optimization & XRef rebuilding succeed on all PDFs.
-    Uint8List baseStreamSource = originalBytes;
-    var activeImageStreams = imageStreams;
-    if (activeImageStreams.isEmpty || _rebuildXrefTable(originalBytes) == null) {
-      final normalized = await trySyncfusionCompress(originalBytes);
-      if (normalized != null && normalized.isNotEmpty) {
-        baseStreamSource = Uint8List.fromList(normalized);
-        activeImageStreams = _findImageStreams(baseStreamSource);
-      }
-    }
-
-    List<int>? bestCompressedBytes;
-    int imagesOptimized = 0;
-
-    for (final pass in passes) {
-      Uint8List workingBytes = baseStreamSource;
-      int passImagesOptimized = 0;
-
-      if (!config.advanced.losslessOptimization &&
-          config.advanced.optimizeImages &&
-          activeImageStreams.isNotEmpty) {
-        final sortedStreams = List<_EmbeddedImageStream>.from(activeImageStreams)
-          ..sort((a, b) => b.dictStart.compareTo(a.dictStart));
-        final bufferList = List<int>.from(workingBytes);
-
-        for (final item in sortedStreams) {
-          try {
-            img.Image? decoded;
-            if (item.isJpg) {
-              decoded = img.decodeJpg(item.streamBytes);
-            } else if (item.isFlate) {
-              Uint8List? decompressed;
-              try {
-                decompressed = Uint8List.fromList(zlib.decode(item.streamBytes));
-              } catch (_) {
-                try {
-                  decompressed = Uint8List.fromList(ZLibDecoder().decodeBytes(item.streamBytes));
-                } catch (_) {}
-              }
-              if (decompressed != null && decompressed.isNotEmpty) {
-                decoded = _decodeRawPixelData(decompressed, item.width, item.height, item.dictText);
-              }
-            }
-
-            if (decoded != null) {
-              img.Image processed = decoded;
-              if (pass.grayscale) {
-                processed = img.grayscale(processed);
-              }
-              if (config.advanced.enableDownsampling) {
-                final maxDim = ((8.5) * pass.dpi).round().clamp(120, 4096);
-                if (processed.width > maxDim || processed.height > maxDim) {
-                  if (processed.width >= processed.height) {
-                    processed = img.copyResize(processed, width: maxDim, interpolation: img.Interpolation.linear);
-                  } else {
-                    processed = img.copyResize(processed, height: maxDim, interpolation: img.Interpolation.linear);
-                  }
-                } else if (pass.dpi <= 110 && processed.width > 300 && processed.height > 300) {
-                  // Ensure High preset / aggressive target passes still downsample medium-res images
-                  final scale = (pass.dpi / 150.0).clamp(0.4, 0.85);
-                  final newW = (processed.width * scale).round().clamp(120, processed.width);
-                  processed = img.copyResize(processed, width: newW, interpolation: img.Interpolation.linear);
-                }
-              }
-
-              final encodedJpg = Uint8List.fromList(img.encodeJpg(processed, quality: pass.quality));
-              if (encodedJpg.length < item.streamBytes.length || pass.grayscale) {
-                var newDict = item.dictText
-                    .replaceAll(RegExp(r'/Filter\s*(\[[^\]]*\]|/[A-Za-z0-9]+)'), '/Filter /DCTDecode')
-                    .replaceAll(RegExp(r'/DecodeParms\s*<<[^>]*>>'), '')
-                    .replaceAll(RegExp(r'/Decode\s*\[[^\]]*\]'), '')
-                    .replaceAll(RegExp(r'/SMask\s+\d+\s+\d+\s+R'), '')
-                    .replaceAll(RegExp(r'/Mask\s+\d+\s+\d+\s+R'), '')
-                    .replaceAll(RegExp(r'/Width\s+\d+'), '/Width ${processed.width}')
-                    .replaceAll(RegExp(r'/Height\s+\d+'), '/Height ${processed.height}')
-                    .replaceAll(RegExp(r'/Length\s+\d+(?:\s+\d+\s+R)?'), '/Length ${encodedJpg.length}');
-
-                if (newDict.contains('/BitsPerComponent')) {
-                  newDict = newDict.replaceAll(RegExp(r'/BitsPerComponent\s+\d+'), '/BitsPerComponent 8');
-                } else {
-                  newDict = newDict.replaceFirst('<<', '<< /BitsPerComponent 8 ');
-                }
-
-                if (pass.grayscale) {
-                  if (newDict.contains('/ColorSpace')) {
-                    newDict = newDict.replaceAll(RegExp(r'/ColorSpace\s*(?:\[[^\]]*\]|/[A-Za-z0-9]+(?:\s+\d+\s+\d+\s+R)?)'), '/ColorSpace /DeviceGray');
-                  } else {
-                    newDict = newDict.replaceFirst('<<', '<< /ColorSpace /DeviceGray ');
-                  }
-                } else if (!item.isJpg) {
-                  if (newDict.contains('/ColorSpace')) {
-                    newDict = newDict.replaceAll(RegExp(r'/ColorSpace\s*(?:\[[^\]]*\]|/[A-Za-z0-9]+(?:\s+\d+\s+\d+\s+R)?)'), '/ColorSpace /DeviceRGB');
-                  } else {
-                    newDict = newDict.replaceFirst('<<', '<< /ColorSpace /DeviceRGB ');
-                  }
-                }
-
-                final newDictBytes = latin1.encode(newDict);
-                final newBlock = [
-                  ...newDictBytes,
-                  ...'stream\r\n'.codeUnits,
-                  ...encodedJpg,
-                  ...'\r\nendstream'.codeUnits,
-                ];
-
-                bufferList.replaceRange(item.dictStart, item.streamEnd + 'endstream'.length, newBlock);
-                passImagesOptimized++;
-              }
-            }
-          } catch (_) {}
-        }
-
-        if (passImagesOptimized > 0) {
-          final rebuilt = _rebuildXrefTable(bufferList);
-          if (rebuilt != null) {
-            workingBytes = rebuilt;
-          } else {
-            passImagesOptimized = 0;
-          }
-        }
-      }
-
-      List<int>? candidate;
-      final sfCandidate = await trySyncfusionCompress(workingBytes);
-      if (passImagesOptimized > 0 && await isValidPdfBytes(workingBytes)) {
-        // Keep whichever valid output is smaller: direct rebuilt streams or Syncfusion re-saved
-        if (sfCandidate != null && sfCandidate.length < workingBytes.length) {
-          candidate = sfCandidate;
-        } else {
-          candidate = workingBytes;
-        }
-      } else {
-        candidate = sfCandidate;
-      }
-
-      if (candidate == null && workingBytes != baseStreamSource) {
-        passImagesOptimized = 0;
-        candidate = await trySyncfusionCompress(baseStreamSource);
-      }
-      if (candidate == null && workingBytes != originalBytes) {
-        candidate = await trySyncfusionCompress(originalBytes);
-      }
-
-      if (candidate != null) {
-        if (bestCompressedBytes == null || candidate.length < bestCompressedBytes.length) {
-          bestCompressedBytes = candidate;
-          imagesOptimized = passImagesOptimized;
-        }
-        if (config.targetSizeBytes != null && bestCompressedBytes.length <= config.targetSizeBytes!) {
-          break;
-        }
-      }
-    }
-
-    final List<int>? compressedBytes = bestCompressedBytes;
-
-    // 5. Size Comparison & Non-Expansion Guarantee
-    final int compressedSize = compressedBytes?.length ?? originalSize;
-    final bool isReduced = compressedBytes != null && compressedSize < originalSize;
+    // 6. Size Comparison & Non-Expansion Guarantee
+    final int compressedSize = compressedBytes.length;
+    final bool isReduced = compressedSize < originalSize;
     Uint8List finalOutputBytes;
     int finalSize;
     double reductionPercentage;

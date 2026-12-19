@@ -70,12 +70,12 @@ export class AiProviderManager {
       return "ollama";
     }
 
-    // "auto" or unspecified mode: prioritize Gemini, then OpenAI, then Ollama
-    if (this.hasGeminiKey()) {
-      return "gemini";
-    }
+    // "auto" or unspecified mode: pick first configured provider
     if (this.hasOpenAiKey()) {
       return "openai";
+    }
+    if (this.hasGeminiKey()) {
+      return "gemini";
     }
     if (this.hasOllamaUrl()) {
       return "ollama";
@@ -321,7 +321,7 @@ export class AiProviderManager {
     }
 
     const model = this.getGeminiModel();
-    const timeoutMs = options.timeoutMs ?? env.GEMINI_TIMEOUT_MS ?? AiProviderManager.TIMEOUT_MS;
+    const timeoutMs = options.timeoutMs ?? env.GEMINI_TIMEOUT_MS ?? 30000;
     const ai = new GoogleGenAI({ apiKey });
 
     const systemParts: string[] = [];
@@ -384,7 +384,7 @@ export class AiProviderManager {
       };
     } catch (err: any) {
       if (controller.signal.aborted || err?.name === "AbortError") {
-        throw new AppError(
+        throw new NonRetryableAiError(
           504,
           "AiTimeout",
           `Gemini request timed out after ${timeoutMs}ms.`

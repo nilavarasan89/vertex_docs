@@ -4,29 +4,20 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/constants/file_type_registry.dart';
 import '../../../core/theme/ai_agent_theme.dart';
-import '../../../core/utils/date_formatter.dart';
 import '../../documents/models/document_model.dart';
-import '../../notifications/widgets/notifications_sheet.dart';
 import '../../pdf_intelligence/screens/ai_pdf_summarizer_screen.dart';
 import '../../pdf_intelligence/screens/pdf_translator_screen.dart';
 import '../../pdf_tools/screens/pdf_tools_screen.dart';
 import '../../pdf_tools/widgets/local_vault_pdf_picker_modal.dart';
 import '../providers/ai_assistant_provider.dart';
+import '../widgets/ai_agent_header.dart';
 import '../widgets/ai_chat_input_card.dart';
 import '../widgets/ai_hero_card.dart';
 import '../widgets/ai_quick_suggestions.dart';
 import '../widgets/ai_tool_grid_card.dart';
 import '../widgets/all_tools_banner_card.dart';
-import '../widgets/vertex_chatbot_app_bar.dart';
 import 'ai_chat_screen.dart';
-import 'ai_image_generation_screen.dart';
-import 'chat_history_screen.dart';
-import 'chatbot_settings_screen.dart';
-import 'image_history_screen.dart';
-import 'image_upload_chooser_screen.dart';
-import 'saved_prompts_screen.dart';
 
 /// Vertex Docs AI Agent Home Screen.
 ///
@@ -63,13 +54,13 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      context.read<AiAssistantProvider>().loadConversations();
-      if (widget.initialDocument != null) {
-        _selectDocument(widget.initialDocument!);
-      }
-    });
+    if (widget.initialDocument != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _selectDocument(widget.initialDocument!);
+        }
+      });
+    }
   }
 
   @override
@@ -117,26 +108,23 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
   Future<void> _pickFromDevice() async {
     try {
       final pickedFiles = await FilePicker.pickFiles(
-        type: FileType.any,
+        type: FileType.custom,
+        allowedExtensions: ['pdf'],
       );
       if (pickedFiles.isNotEmpty) {
         final platformFile = pickedFiles.first;
-        final path = platformFile.path;
-        if (path == null || path.isEmpty) return;
+        if (platformFile.path == null) return;
 
+        final path = platformFile.path!;
         final name = platformFile.name;
         final file = File(path);
         final size = await file.length();
-        final ext = (platformFile.extension?.trim().isNotEmpty == true)
-            ? platformFile.extension!.trim().toLowerCase()
-            : FileTypeRegistry.extractExtension(name.contains('.') ? name : path);
-        final effectiveName = name.contains('.') ? name : '$name.$ext';
 
         final doc = DocumentModel(
           id: 'temp_${DateTime.now().millisecondsSinceEpoch}',
-          title: effectiveName.replaceAll(RegExp(r'\.[^.]+$'), ''),
-          fileName: effectiveName,
-          mimeType: FileTypeRegistry.getMimeType(effectiveName),
+          title: name.replaceAll('.pdf', ''),
+          fileName: name,
+          mimeType: 'application/pdf',
           fileSizeBytes: size,
           storagePath: path,
           createdAt: DateTime.now(),
@@ -576,228 +564,28 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final aiProvider = context.watch<AiAssistantProvider>();
-    final recentChats = aiProvider.conversations.take(2).toList();
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final isNarrow = screenWidth < 350;
-
     return Scaffold(
       backgroundColor: AiAgentTheme.background(context),
-      appBar: VertexChatbotAppBar(
-        title: 'VertexAI',
-        showBackButton: widget.onBackToHome != null || Navigator.of(context).canPop(),
-        onBack: widget.onBackToHome ?? () => Navigator.of(context).maybePop(),
-        leadingIcon: isNarrow
-            ? null
-            : Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.18),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: const Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 16,
-                  color: Colors.white,
-                ),
-              ),
-        subtitle: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: aiProvider.isAiOnline
-                    ? const Color(0xFF4ADE80)
-                    : const Color(0xFFFCA5A5),
-                shape: BoxShape.circle,
-              ),
-            ),
-            const SizedBox(width: 5),
-            Text(
-              aiProvider.isAiOnline ? 'Online' : 'Offline',
-              style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: Colors.white70,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          Container(
-            margin: const EdgeInsets.symmetric(vertical: 14, horizontal: 2),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.32)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(
-                  Icons.bolt_rounded,
-                  size: 12,
-                  color: Color(0xFF86EFAC),
-                ),
-                const SizedBox(width: 2),
-                Text(
-                  isNarrow
-                      ? '${aiProvider.remainingQuota}/${aiProvider.dailyMessageLimit}'
-                      : '${aiProvider.remainingQuota} / ${aiProvider.dailyMessageLimit} left',
-                  style: const TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            tooltip: 'Notifications',
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 26, minHeight: 28),
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(
-              Icons.notifications_none_rounded,
-              color: Colors.white,
-              size: 19,
-            ),
-            onPressed: () => NotificationsSheet.show(context),
-          ),
-          PopupMenuButton<String>(
-            tooltip: 'Menu',
-            icon: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 19),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 24, minHeight: 28),
-            onSelected: (value) {
-              switch (value) {
-                case 'history':
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ChatHistoryScreen()),
-                  );
-                  break;
-                case 'prompts':
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SavedPromptsScreen()),
-                  );
-                  break;
-                case 'images':
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ImageHistoryScreen()),
-                  );
-                  break;
-                case 'settings':
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const ChatbotSettingsScreen()),
-                  );
-                  break;
-                case 'about':
-                  _showHelpDialog();
-                  break;
-              }
-            },
-            itemBuilder: (ctx) => const [
-              PopupMenuItem(value: 'history', child: Text('Chat History')),
-              PopupMenuItem(value: 'prompts', child: Text('Saved Prompts')),
-              PopupMenuItem(value: 'images', child: Text('Image History')),
-              PopupMenuItem(value: 'settings', child: Text('Settings')),
-              PopupMenuItem(value: 'about', child: Text('About VertexAI')),
-            ],
-          ),
-        ],
-      ),
-      bottomNavigationBar: widget.onBackToHome == null
-          ? _DashboardBottomNav(
-              onHome: () => Navigator.of(context).maybePop(),
-              onTools: _navigateToAllTools,
-              onChatbot: () => _navigateToChat(),
-              onHistory: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const ChatHistoryScreen()),
-                );
-              },
-              onSettings: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const ChatbotSettingsScreen()),
-                );
-              },
-            )
-          : null,
       body: SafeArea(
-        child: SingleChildScrollView(
-          physics: const BouncingScrollPhysics(),
-          padding: const EdgeInsets.symmetric(
-            horizontal: 16.0,
-            vertical: 10.0,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Green AI Chatbot Banner
-              AiHeroCard(animate: widget.animateHero),
-              const SizedBox(height: 12),
+        child: Column(
+          children: [
+            // Clean Header
+            AiAgentHeader(onBack: widget.onBackToHome, onHelp: _showHelpDialog),
 
-              // Screen 1 – 2x2 Core AI Capability Grid
-              GridView.count(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: 2,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                childAspectRatio: isNarrow ? 1.22 : 1.38,
-                      children: [
-                        _DashboardFeatureCard(
-                          icon: Icons.chat_bubble_outline_rounded,
-                          title: 'Ask Anything',
-                          subtitle: 'Get answers, explanations and ideas',
-                          onTap: () => _navigateToChat(),
-                        ),
-                        _DashboardFeatureCard(
-                          icon: Icons.description_outlined,
-                          title: 'Analyze Documents',
-                          subtitle: 'Summarize, extract and understand files',
-                          onTap: () => _showDocumentSourceSheet(
-                            onDocSelected: (_) => _navigateToChat(
-                              'Analyze this document and give a short summary.',
-                            ),
-                          ),
-                        ),
-                        _DashboardFeatureCard(
-                          icon: Icons.image_outlined,
-                          title: 'Work with Images',
-                          subtitle: 'Describe, read text (OCR) and get insights',
-                          onTap: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const ImageUploadChooserScreen(),
-                              ),
-                            );
-                          },
-                        ),
-                        _DashboardFeatureCard(
-                          icon: Icons.auto_awesome_outlined,
-                          title: 'Generate Content',
-                          subtitle: 'Write, rewrite and create with AI',
-                          onTap: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const SavedPromptsScreen(),
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
+            // Scrollable Content
+            Expanded(
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16.0,
+                  vertical: 8.0,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Premium Green Hero Section
+                    AiHeroCard(animate: widget.animateHero),
+                    const SizedBox(height: 10),
 
                     // AI Chat Input Card
                     AiChatInputCard(
@@ -811,212 +599,7 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
                       onMicTap: () => _navigateToChat(),
                       onSend: _handleChatSubmit,
                     ),
-                    const SizedBox(height: 12),
-
-                    // Recent Chats Section (Screen 1)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Recent Chats',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AiAgentTheme.cleanText(
-                              context,
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        InkWell(
-                          onTap: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const ChatHistoryScreen(),
-                              ),
-                            );
-                          },
-                          borderRadius: BorderRadius.circular(8),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  'View All',
-                                  style: AiAgentTheme.cleanText(
-                                    context,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AiAgentTheme.primaryActionGreen(
-                                        context),
-                                  ),
-                                ),
-                                Icon(
-                                  Icons.chevron_right_rounded,
-                                  size: 16,
-                                  color:
-                                      AiAgentTheme.primaryActionGreen(context),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
                     const SizedBox(height: 8),
-
-                    if (recentChats.isEmpty)
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: AiAgentTheme.cardSurface(context),
-                          borderRadius: BorderRadius.circular(14),
-                          border:
-                              Border.all(color: AiAgentTheme.border(context)),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.forum_outlined,
-                              color: AiAgentTheme.primaryActionGreen(context),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                'No recent chats yet. Tap Start New Chat to begin.',
-                                style: AiAgentTheme.cleanText(
-                                  context,
-                                  fontSize: 12.5,
-                                  color: AiAgentTheme.secondaryText(context),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else
-                      ...recentChats.map(
-                        (conv) => Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          decoration: BoxDecoration(
-                            color: AiAgentTheme.cardSurface(context),
-                            borderRadius: BorderRadius.circular(14),
-                            border:
-                                Border.all(color: AiAgentTheme.border(context)),
-                            boxShadow: AiAgentTheme.softShadow(context),
-                          ),
-                          child: Material(
-                            type: MaterialType.transparency,
-                            child: ListTile(
-                            onTap: () async {
-                              await aiProvider.selectConversation(conv.id);
-                              if (!context.mounted) return;
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => const AiChatScreen(),
-                                ),
-                              );
-                            },
-                            leading: Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).brightness ==
-                                        Brightness.dark
-                                    ? AiAgentTheme.chipBgDark
-                                    : AiAgentTheme.chipBgLight,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(
-                                Icons.chat_bubble_outline_rounded,
-                                size: 18,
-                                color: AiAgentTheme.primaryActionGreen(context),
-                              ),
-                            ),
-                            title: Text(
-                              conv.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AiAgentTheme.cleanText(
-                                context,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            subtitle: Text(
-                              DateFormatter.getRelativeTime(conv.updatedAt),
-                              style: AiAgentTheme.cleanText(
-                                context,
-                                fontSize: 11.5,
-                                color: AiAgentTheme.secondaryText(context),
-                              ),
-                            ),
-                            trailing: const Icon(
-                              Icons.more_vert_rounded,
-                              size: 18,
-                            ),
-                          ),
-                          ),
-                        ),
-                      ),
-
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: () {
-                              aiProvider.startNewConversation();
-                              _navigateToChat();
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor:
-                                  AiAgentTheme.primaryActionGreen(context),
-                              foregroundColor: Colors.white,
-                              minimumSize: Size.zero,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                            ),
-                            icon: const Icon(Icons.add_comment_outlined,
-                                size: 18),
-                            label: const Text(
-                              'Start New Chat',
-                              style: TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const AiImageGenerationScreen(),
-                              ),
-                            );
-                          },
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: Size.zero,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 12,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          icon: const Icon(Icons.image_outlined, size: 18),
-                          label: const Text('Generate'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
 
                     // Quick Prompt Suggestions
                     AiQuickSuggestions(
@@ -1032,17 +615,13 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Expanded(
-                          child: Text(
-                            'Quick-Access Tools',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: AiAgentTheme.primaryText(context),
-                              letterSpacing: -0.3,
-                            ),
+                        Text(
+                          'Quick-Access Tools',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: AiAgentTheme.primaryText(context),
+                            letterSpacing: -0.3,
                           ),
                         ),
                         Container(
@@ -1074,7 +653,7 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
                       crossAxisCount: 3,
                       mainAxisSpacing: 8,
                       crossAxisSpacing: 8,
-                      childAspectRatio: 0.94,
+                      childAspectRatio: 1.05,
                       children: [
                         AiToolGridCard(
                           title: 'Convert PDF',
@@ -1125,206 +704,6 @@ class _VertexAiDashboardScreenState extends State<VertexAiDashboardScreen> {
 
                     const SizedBox(height: 16),
                   ],
-                ),
-              ),
-            ),
-    );
-  }
-}
-
-class _DashboardFeatureCard extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _DashboardFeatureCard({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: AiAgentTheme.cardSurface(context),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AiAgentTheme.border(context)),
-          boxShadow: AiAgentTheme.softShadow(context),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: isDark ? AiAgentTheme.chipBgDark : AiAgentTheme.chipBgLight,
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Icon(
-                    icon,
-                    size: 18,
-                    color: AiAgentTheme.primaryActionGreen(context),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AiAgentTheme.cleanText(
-                      context,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      height: 1.15,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              subtitle,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: AiAgentTheme.cleanText(
-                context,
-                fontSize: 11,
-                color: AiAgentTheme.secondaryText(context),
-                height: 1.25,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DashboardBottomNav extends StatelessWidget {
-  final VoidCallback onHome;
-  final VoidCallback onTools;
-  final VoidCallback onChatbot;
-  final VoidCallback onHistory;
-  final VoidCallback onSettings;
-
-  const _DashboardBottomNav({
-    required this.onHome,
-    required this.onTools,
-    required this.onChatbot,
-    required this.onHistory,
-    required this.onSettings,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      decoration: BoxDecoration(
-        color: isDark ? AiAgentTheme.cardSurfaceDark : Colors.white,
-        border: Border(
-          top: BorderSide(color: AiAgentTheme.border(context)),
-        ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: _NavItem(
-                  icon: Icons.home_outlined,
-                  label: 'Home',
-                  onTap: onHome,
-                ),
-              ),
-              Expanded(
-                child: _NavItem(
-                  icon: Icons.build_outlined,
-                  label: 'Tools',
-                  onTap: onTools,
-                ),
-              ),
-              Expanded(
-                child: _NavItem(
-                  icon: Icons.smart_toy_outlined,
-                  label: 'AI Chat',
-                  isActive: true,
-                  onTap: onChatbot,
-                ),
-              ),
-              Expanded(
-                child: _NavItem(
-                  icon: Icons.history_rounded,
-                  label: 'History',
-                  onTap: onHistory,
-                ),
-              ),
-              Expanded(
-                child: _NavItem(
-                  icon: Icons.settings_outlined,
-                  label: 'Settings',
-                  onTap: onSettings,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _NavItem extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool isActive;
-  final VoidCallback onTap;
-
-  const _NavItem({
-    required this.icon,
-    required this.label,
-    this.isActive = false,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final color = isActive
-        ? AiAgentTheme.primaryActionGreen(context)
-        : AiAgentTheme.secondaryText(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 20, color: color),
-            const SizedBox(height: 2),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                label,
-                maxLines: 1,
-                style: AiAgentTheme.cleanText(
-                  context,
-                  fontSize: 10.5,
-                  fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
-                  color: color,
                 ),
               ),
             ),

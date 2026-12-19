@@ -63,13 +63,9 @@ class AiConversationModel {
       id: json['id'] as String? ?? '',
       title: json['title'] as String? ?? 'New Conversation',
       documentId: json['documentId'] as String? ?? json['document_id'] as String?,
-      documentTitle: doc?['title'] as String? ?? json['documentTitle'] as String?,
-      documentFileName: doc?['fileName'] as String? ??
-          doc?['file_name'] as String? ??
-          json['documentFileName'] as String?,
-      messageCount: count?['messages'] as int? ??
-          json['messageCount'] as int? ??
-          parsedMessages.length,
+      documentTitle: doc?['title'] as String?,
+      documentFileName: doc?['fileName'] as String? ?? doc?['file_name'] as String?,
+      messageCount: count?['messages'] as int? ?? parsedMessages.length,
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'] as String) ?? DateTime.now()
           : (json['created_at'] != null
@@ -82,19 +78,5 @@ class AiConversationModel {
               : DateTime.now()),
       messages: parsedMessages,
     );
-  }
-
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'title': title,
-      if (documentId != null) 'documentId': documentId,
-      if (documentTitle != null) 'documentTitle': documentTitle,
-      if (documentFileName != null) 'documentFileName': documentFileName,
-      'messageCount': messageCount > 0 ? messageCount : messages.length,
-      'createdAt': createdAt.toIso8601String(),
-      'updatedAt': updatedAt.toIso8601String(),
-      'messages': messages.map((m) => m.toJson()).toList(),
-    };
   }
 }

@@ -30,23 +30,6 @@ export class AuthController {
     }
   }
 
-  public static async googleAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const deviceInfo =
-        typeof req.body?.deviceInfo === "string" && req.body.deviceInfo.trim().length > 0
-          ? req.body.deviceInfo.trim()
-          : req.get("user-agent");
-      const result = await AuthService.googleAuth({
-        ...req.body,
-        deviceInfo,
-        ipAddress: req.ip,
-      });
-      res.status(200).json(result);
-    } catch (err) {
-      next(err);
-    }
-  }
-
   public static async refresh(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const result = await AuthService.refreshToken(req.body.refreshToken);
@@ -150,20 +133,6 @@ export class AuthController {
       const userId = req.user!.id;
       const result = await AuthService.logoutAll(userId);
       res.status(200).json(result);
-    } catch (err) {
-      next(err);
-    }
-  }
-
-  public static async updateCloudAiConsent(req: Request, res: Response, next: NextFunction): Promise<void> {
-    try {
-      const userId = req.user!.id;
-      const consent = Boolean(req.body?.consent);
-      const result = await AuthService.updateCloudAiConsent(userId, consent);
-      res.status(200).json({
-        success: true,
-        data: result,
-      });
     } catch (err) {
       next(err);
     }

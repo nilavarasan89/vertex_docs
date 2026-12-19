@@ -218,7 +218,7 @@ class AuthApiService {
 
   static Future<ServerHealthResult> testServerHealthDetailed({
     String? baseUrl,
-    Duration timeout = const Duration(seconds: 30),
+    Duration timeout = const Duration(seconds: 10),
   }) async {
     final targetBase = baseUrl != null && baseUrl.trim().isNotEmpty
         ? ApiConfig.normalizeUrl(baseUrl)

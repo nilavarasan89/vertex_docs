@@ -100,32 +100,22 @@ class AssistantUsageModel {
   factory AssistantUsageModel.fromJson(Map<String, dynamic> json) {
     final usage = json['usage'] is Map<String, dynamic>
         ? json['usage'] as Map<String, dynamic>
-        : json;
-
-    final dailyLimit = (usage['dailyMessageLimit'] as num?)?.toInt() ?? 20;
-    final used = (usage['messagesUsed'] as num?)?.toInt() ?? 0;
-    final remaining = (usage['messagesRemaining'] as num?)?.toInt() ??
-        (dailyLimit - used).clamp(0, dailyLimit);
-    final voiceLimit = (usage['dailyVoiceMinutes'] as num?)?.toDouble() ?? 5.0;
-    final voiceUsed = (usage['voiceMinutesUsed'] as num?)?.toDouble() ?? 0.0;
-    final voiceRemaining =
-        (usage['voiceMinutesRemaining'] as num?)?.toDouble() ??
-            (voiceLimit - voiceUsed).clamp(0.0, voiceLimit);
+        : <String, dynamic>{};
 
     return AssistantUsageModel(
       plan: json['plan'] as String? ?? 'FREE',
-      tierName: (json['tierName'] ?? json['planName']) as String? ?? 'Free Tier',
+      tierName: json['tierName'] as String? ?? 'Free Tier',
       date: json['date'] as String? ?? '',
-      messagesUsed: used,
-      messagesRemaining: remaining,
-      dailyMessageLimit: dailyLimit,
-      messageLimitReached:
-          usage['messageLimitReached'] as bool? ?? (remaining <= 0),
-      voiceMinutesUsed: voiceUsed,
-      voiceMinutesRemaining: voiceRemaining,
-      dailyVoiceMinutes: voiceLimit,
-      voiceLimitReached:
-          usage['voiceLimitReached'] as bool? ?? (voiceRemaining <= 0.0),
+      messagesUsed: (usage['messagesUsed'] as num?)?.toInt() ?? 0,
+      messagesRemaining: (usage['messagesRemaining'] as num?)?.toInt() ?? 20,
+      dailyMessageLimit: (usage['dailyMessageLimit'] as num?)?.toInt() ?? 20,
+      messageLimitReached: usage['messageLimitReached'] as bool? ?? false,
+      voiceMinutesUsed: (usage['voiceMinutesUsed'] as num?)?.toDouble() ?? 0.0,
+      voiceMinutesRemaining:
+          (usage['voiceMinutesRemaining'] as num?)?.toDouble() ?? 5.0,
+      dailyVoiceMinutes:
+          (usage['dailyVoiceMinutes'] as num?)?.toDouble() ?? 5.0,
+      voiceLimitReached: usage['voiceLimitReached'] as bool? ?? false,
       recommendationsUsed:
           (usage['recommendationsUsed'] as num?)?.toInt() ?? 0,
       dailyRecommendations:

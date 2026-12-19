@@ -778,20 +778,21 @@ class _MergePdfScreenState extends State<MergePdfScreen> {
       );
 
       // Add merged document to DocumentProvider (persists and updates Local Vault capacity)
-      if (!mounted) return;
-      final docProvider = context.read<DocumentProvider>();
-      await docProvider.addDocument(result.document);
+      if (mounted) {
+        final docProvider = context.read<DocumentProvider>();
+        await docProvider.addDocument(result.document);
+      }
 
-      if (!mounted) return;
       setState(() {
         _isProcessing = false;
         _processingStep = '';
         _screenState = MergeScreenState.success;
       });
 
-      _showSuccessSheet(result);
+      if (mounted) {
+        _showSuccessSheet(result);
+      }
     } catch (e) {
-      if (!mounted) return;
       setState(() {
         _isProcessing = false;
         _processingStep = '';

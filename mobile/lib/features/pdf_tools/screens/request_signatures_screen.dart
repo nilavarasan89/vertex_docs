@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
@@ -53,14 +52,6 @@ class _RequestSignaturesScreenState extends State<RequestSignaturesScreen>
 
   final List<SignatureRecipientItem> _recipients = [];
   final List<SignatureFieldItem> _fields = [];
-
-  // Interactive PDF Preview & Signature Placement state
-  int _placementPageIndex = 0;
-  final Map<int, Uint8List> _pageImages = {};
-  final Map<int, Size> _pageSizes = {};
-  bool _isRenderingPage = false;
-  String? _renderError;
-  int _selectedRecipientIndex = 0;
 
   // Temporary recipient controllers
   final TextEditingController _nameController = TextEditingController();
@@ -144,81 +135,27 @@ class _RequestSignaturesScreenState extends State<RequestSignaturesScreen>
   }
 
   Future<void> _loadFile(File file, String name) async {
-    sf.PdfDocument? doc;
     try {
       final bytes = await file.readAsBytes();
-      doc = sf.PdfDocument(inputBytes: bytes);
-      final count = doc.pages.count > 0 ? doc.pages.count : 1;
-      final sizes = <int, Size>{};
-      for (int i = 0; i < doc.pages.count; i++) {
-        final s = doc.pages[i].size;
-        if (s.width > 0 && s.height > 0) {
-          sizes[i] = Size(s.width, s.height);
-        }
-      }
+      final doc = sf.PdfDocument(inputBytes: bytes);
+      final count = doc.pages.count;
+      doc.dispose();
 
-      if (!mounted) return;
       setState(() {
         _selectedFile = file;
         _fileBytes = bytes;
         _fileName = name;
         _pageCount = count;
-        _placementPageIndex = 0;
-        _pageImages.clear();
-        _pageSizes
-          ..clear()
-          ..addAll(sizes);
-        _renderError = null;
         if (_titleController.text.isEmpty) {
           _titleController.text = name
               .replaceAll('.pdf', '')
               .replaceAll('_', ' ');
         }
       });
-      await _renderPlacementPage(0);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('Failed to read PDF: $e')));
-    } finally {
-      doc?.dispose();
-    }
-  }
-
-  Future<void> _renderPlacementPage(int pageIdx) async {
-    if (_fileBytes == null || pageIdx < 0 || pageIdx >= _pageCount) return;
-    if (_pageImages.containsKey(pageIdx)) return;
-    setState(() {
-      _isRenderingPage = true;
-      _renderError = null;
-    });
-    try {
-      await for (final p in Printing.raster(
-        _fileBytes!,
-        pages: [pageIdx],
-        dpi: 130,
-      ).timeout(const Duration(seconds: 12))) {
-        final png = await p.toPng();
-        if (!mounted) return;
-        setState(() {
-          _pageImages[pageIdx] = png;
-          _isRenderingPage = false;
-        });
-        return;
-      }
-      if (mounted) {
-        setState(() {
-          _isRenderingPage = false;
-          _renderError = 'Could not render page ${pageIdx + 1}.';
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isRenderingPage = false;
-          _renderError = 'PDF preview failed: $e';
-        });
-      }
     }
   }
 
@@ -359,57 +296,6 @@ class _RequestSignaturesScreenState extends State<RequestSignaturesScreen>
       );
       return;
     }
-
-    // Explicit preview & confirmation before sending signature request
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Confirm Signature Request'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Document: ${_titleController.text.trim().isNotEmpty ? _titleController.text.trim() : _fileName} ($_pageCount page(s))',
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              const Text('Recipients & Assigned Fields:', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-              const SizedBox(height: 4),
-              ..._recipients.map((r) {
-                final recFields = _fields.where((f) => f.recipientId == r.id || f.recipientEmail == r.email).toList();
-                final pages = recFields.map((f) => 'P${f.pageIndex + 1}').toSet().join(', ');
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text(
-                    '• ${r.name} (${r.email}) — ${recFields.length} field(s)${pages.isNotEmpty ? " on $pages" : ""}',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                );
-              }),
-              const SizedBox(height: 8),
-              const Text(
-                'Note: Visual signature placeholders are assigned to authorized recipients. The document remains pending until all recipients sign.',
-                style: TextStyle(fontSize: 11, color: Colors.black54),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Review'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Confirm & Send', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
 
     setState(() => _isSubmitting = true);
 
@@ -1323,11 +1209,6 @@ class _RequestSignaturesScreenState extends State<RequestSignaturesScreen>
           ),
           const SizedBox(height: 18),
 
-          if (_fileBytes != null) ...[
-            _buildFieldPlacementSection(),
-            const SizedBox(height: 18),
-          ],
-
           // Message & Expiry
           TextField(
             controller: _messageController,
@@ -1409,290 +1290,6 @@ class _RequestSignaturesScreenState extends State<RequestSignaturesScreen>
                   ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildFieldPlacementSection() {
-    final pageFields = _fields.where((f) => f.pageIndex == _placementPageIndex).toList();
-    final pageSize = _pageSizes[_placementPageIndex] ?? const Size(595.0, 842.0);
-    final aspect = pageSize.width / (pageSize.height > 0 ? pageSize.height : 842.0);
-    final safeRecIdx = _recipients.isEmpty
-        ? 0
-        : _selectedRecipientIndex.clamp(0, _recipients.length - 1);
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceCardColor(context),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.borderColor(context)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.draw_rounded, size: 18, color: AppColors.primary),
-              const SizedBox(width: 6),
-              const Expanded(
-                child: Text(
-                  'Place Signature Fields on PDF',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.chevron_left_rounded),
-                visualDensity: VisualDensity.compact,
-                onPressed: _placementPageIndex > 0
-                    ? () {
-                        setState(() => _placementPageIndex--);
-                        _renderPlacementPage(_placementPageIndex);
-                      }
-                    : null,
-              ),
-              Text(
-                'P${_placementPageIndex + 1}/$_pageCount',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-              ),
-              IconButton(
-                icon: const Icon(Icons.chevron_right_rounded),
-                visualDensity: VisualDensity.compact,
-                onPressed: _placementPageIndex < _pageCount - 1
-                    ? () {
-                        setState(() => _placementPageIndex++);
-                        _renderPlacementPage(_placementPageIndex);
-                      }
-                    : null,
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          if (_recipients.isEmpty)
-            const Text(
-              'Add a recipient above to place and drag signature fields on this PDF.',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
-            )
-          else ...[
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<int>(
-                    value: safeRecIdx,
-                    isDense: true,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Assign field to',
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                    ),
-                    items: _recipients.asMap().entries.map((e) {
-                      return DropdownMenuItem<int>(
-                        value: e.key,
-                        child: Text(
-                          '${e.value.name} (${e.value.email})',
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      );
-                    }).toList(),
-                    onChanged: (v) {
-                      if (v != null) setState(() => _selectedRecipientIndex = v);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: () => _addPlacementField(SignatureFieldType.signature, safeRecIdx),
-                  icon: const Icon(Icons.edit_rounded, size: 14),
-                  label: const Text('+ Signature', style: TextStyle(fontSize: 11.5)),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _addPlacementField(SignatureFieldType.initials, safeRecIdx),
-                  icon: const Icon(Icons.short_text_rounded, size: 14),
-                  label: const Text('+ Initials', style: TextStyle(fontSize: 11.5)),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _addPlacementField(SignatureFieldType.date, safeRecIdx),
-                  icon: const Icon(Icons.calendar_today_rounded, size: 14),
-                  label: const Text('+ Date', style: TextStyle(fontSize: 11.5)),
-                ),
-              ],
-            ),
-          ],
-          const SizedBox(height: 10),
-          LayoutBuilder(
-            builder: (ctx, constraints) {
-              final w = constraints.maxWidth;
-              final h = (w / aspect).clamp(220.0, 480.0);
-              final pageImg = _pageImages[_placementPageIndex];
-
-              return Container(
-                width: w,
-                height: h,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(7),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (pageImg != null)
-                        Image.memory(pageImg, fit: BoxFit.fill, gaplessPlayback: true)
-                      else if (_isRenderingPage)
-                        const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                      else
-                        Center(
-                          child: Text(
-                            _renderError ?? 'Loading PDF preview...',
-                            style: const TextStyle(fontSize: 12, color: Colors.black54),
-                          ),
-                        ),
-                      for (final field in pageFields)
-                        _buildDraggableFieldOverlay(field, w, h),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Drag any field box to move it, or drag the bottom-right corner handle to resize.',
-            style: TextStyle(fontSize: 11, color: AppColors.textSecondaryColor(context)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _addPlacementField(SignatureFieldType type, int recipientIdx) {
-    if (recipientIdx < 0 || recipientIdx >= _recipients.length) return;
-    final rec = _recipients[recipientIdx];
-    setState(() {
-      _fields.add(
-        SignatureFieldItem(
-          id: 'field_${type.name}_${DateTime.now().millisecondsSinceEpoch}',
-          recipientId: rec.id,
-          recipientEmail: rec.email,
-          fieldType: type,
-          pageIndex: _placementPageIndex,
-          normalizedX: 0.12,
-          normalizedY: 0.65,
-          normalizedWidth: type == SignatureFieldType.initials ? 0.18 : 0.32,
-          normalizedHeight: 0.08,
-        ),
-      );
-    });
-  }
-
-  Widget _buildDraggableFieldOverlay(
-    SignatureFieldItem field,
-    double containerW,
-    double containerH,
-  ) {
-    final left = (field.normalizedX * containerW).clamp(0.0, containerW - 40);
-    final top = (field.normalizedY * containerH).clamp(0.0, containerH - 24);
-    final boxW = (field.normalizedWidth * containerW).clamp(48.0, containerW - left);
-    final boxH = (field.normalizedHeight * containerH).clamp(24.0, containerH - top);
-    final label = '${field.fieldType.name.toUpperCase()} • ${field.recipientEmail ?? ''}';
-
-    return Positioned(
-      left: left,
-      top: top,
-      width: boxW,
-      height: boxH,
-      child: GestureDetector(
-        onPanUpdate: (details) {
-          final idx = _fields.indexWhere((f) => f.id == field.id);
-          if (idx == -1) return;
-          final dx = details.delta.dx / containerW;
-          final dy = details.delta.dy / containerH;
-          setState(() {
-            _fields[idx] = _fields[idx].copyWith(
-              normalizedX: (_fields[idx].normalizedX + dx).clamp(0.0, 1.0 - _fields[idx].normalizedWidth),
-              normalizedY: (_fields[idx].normalizedY + dy).clamp(0.0, 1.0 - _fields[idx].normalizedHeight),
-            );
-          });
-        },
-        child: Container(
-          decoration: BoxDecoration(
-            color: AppColors.primary.withValues(alpha: 0.18),
-            border: Border.all(color: AppColors.primary, width: 1.5),
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: Stack(
-            children: [
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Text(
-                    label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontSize: 9,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.primary,
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                top: 0,
-                right: 0,
-                child: GestureDetector(
-                  onTap: () => setState(() => _fields.removeWhere((f) => f.id == field.id)),
-                  child: Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: const BoxDecoration(
-                      color: Colors.redAccent,
-                      borderRadius: BorderRadius.only(bottomLeft: Radius.circular(4)),
-                    ),
-                    child: const Icon(Icons.close, size: 10, color: Colors.white),
-                  ),
-                ),
-              ),
-              Positioned(
-                bottom: 0,
-                right: 0,
-                child: GestureDetector(
-                  onPanUpdate: (details) {
-                    final idx = _fields.indexWhere((f) => f.id == field.id);
-                    if (idx == -1) return;
-                    final dw = details.delta.dx / containerW;
-                    final dh = details.delta.dy / containerH;
-                    setState(() {
-                      _fields[idx] = _fields[idx].copyWith(
-                        normalizedWidth: (_fields[idx].normalizedWidth + dw).clamp(0.12, 1.0 - _fields[idx].normalizedX),
-                        normalizedHeight: (_fields[idx].normalizedHeight + dh).clamp(0.05, 1.0 - _fields[idx].normalizedY),
-                      );
-                    });
-                  },
-                  child: Container(
-                    width: 14,
-                    height: 14,
-                    decoration: const BoxDecoration(
-                      color: AppColors.primary,
-                      borderRadius: BorderRadius.only(topLeft: Radius.circular(4)),
-                    ),
-                    child: const Icon(Icons.open_in_full, size: 9, color: Colors.white),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

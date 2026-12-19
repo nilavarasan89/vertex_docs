@@ -229,11 +229,23 @@ class _OcrPdfScreenState extends State<OcrPdfScreen>
     );
 
     if (files.isNotEmpty) {
+      if (files.length > 10 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Batch limit is 10 documents at once. Taking first 10.',
+            ),
+          ),
+        );
+      }
+
       final validFiles = files
+          .take(10)
           .where((f) => f.path != null)
           .map((f) => File(f.path!))
           .toList();
       final validNames = files
+          .take(10)
           .where((f) => f.path != null)
           .map((f) => f.name)
           .toList();
@@ -821,7 +833,7 @@ class _OcrPdfScreenState extends State<OcrPdfScreen>
                 if (!hasPro) {
                   _showProGateDialog(
                     featureTitle: 'Batch OCR Engine',
-                    description: 'Process multiple scanned documents concurrently with priority queue execution.',
+                    description: 'Process up to 10 scanned documents concurrently with priority queue execution.',
                   );
                   return;
                 }
@@ -2261,7 +2273,7 @@ class _OcrPdfScreenState extends State<OcrPdfScreen>
               ),
               const SizedBox(height: 8),
               Text(
-                'Select one or more scanned PDF files for batch OCR processing and searchable PDF generation.',
+                'Select up to 10 scanned PDF files for batch OCR processing and searchable PDF generation.',
                 style: TextStyle(
                   fontSize: 12,
                   color: AppColors.textSecondaryColor(context),

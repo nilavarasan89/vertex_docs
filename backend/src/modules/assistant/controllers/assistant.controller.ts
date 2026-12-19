@@ -45,26 +45,6 @@ export class AssistantController {
   }
 
   /**
-   * GET /api/assistant/status
-   * Reports VertexAI (Gemini-backed) service availability without exposing secrets.
-   */
-  public static async getStatus(
-    _req: Request,
-    res: Response,
-    next: NextFunction
-  ): Promise<void> {
-    try {
-      const status = await AssistantService.getStatus();
-      res.status(200).json({
-        success: true,
-        data: status,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /**
    * GET /api/assistant/features
    * Lists verified registered tools and capabilities.
    */
@@ -176,34 +156,6 @@ export class AssistantController {
       res.status(201).json({
         success: true,
         data: feedback,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /**
-   * POST /api/assistant/usage/release
-   * Releases consumed usage when a tool task fails or is cancelled.
-   */
-  public static async releaseUsage(
-    req: Request,
-    res: Response,
-    next: NextFunction
-  ): Promise<void> {
-    try {
-      const userId = req.user!.id;
-      const { messages, voiceSeconds } = (req.body || {}) as {
-        messages?: number;
-        voiceSeconds?: number;
-      };
-      const usage = await AssistantService.releaseUsage(userId, {
-        messages: typeof messages === "number" ? messages : 1,
-        voiceSeconds: typeof voiceSeconds === "number" ? voiceSeconds : 0,
-      });
-      res.status(200).json({
-        success: true,
-        data: usage,
       });
     } catch (error) {
       next(error);

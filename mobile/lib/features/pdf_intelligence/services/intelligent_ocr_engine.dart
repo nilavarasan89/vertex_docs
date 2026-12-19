@@ -10,7 +10,6 @@ import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import '../../../core/utils/docx_builder.dart';
 import '../../documents/models/document_model.dart';
-import '../../pdf_tools/services/unicode_pdf_font_helper.dart';
 import '../models/ocr_models.dart';
 import 'language_detection_service.dart';
 
@@ -185,7 +184,6 @@ class IntelligentOcrEngine {
     required OcrMode mode,
     required List<OcrLanguage> languages,
     required OcrAdvancedOptions options,
-    Set<int>? selectedPages,
     Function(OcrStage stage, double progress, int currentPage, int totalPages)? onProgress,
   }) async {
     final sw = Stopwatch()..start();
@@ -206,39 +204,19 @@ class IntelligentOcrEngine {
     // Stage 3: Language Confirmation
     onProgress?.call(OcrStage.detectingLanguages, 0.18, 0, totalPages);
     final primaryLanguage = languages.isNotEmpty ? languages.first : OcrLanguage.english;
-    final activeLanguages = languages.isEmpty
-        ? const <OcrLanguage>[OcrLanguage.english]
-        : languages;
 
-    // ML Kit only ships Latin/Devanagari/Chinese/Japanese/Korean models.
-    // Tamil, Telugu, Malayalam and Kannada have no on-device model: digital
-    // text is still extracted verbatim and scanned pages keep their visual
-    // content, with an honest warning surfaced to the UI.
-    final unsupportedForScanning = activeLanguages
-        .where((l) => !l.hasOnDeviceModel)
-        .map((l) => l.name)
-        .toSet();
-
-    // Pick the ML Kit script with a dedicated model when one is selected.
+    // Pick ML Kit Script based on primary language
     TextRecognitionScript script = TextRecognitionScript.latin;
-    if (activeLanguages.any((l) => l.hasOnDeviceModel && l.script == 'devanagari')) {
+    if (primaryLanguage.script == 'devanagari' || languages.any((l) => l.script == 'devanagari')) {
       script = TextRecognitionScript.devanagiri;
-    } else if (activeLanguages.any((l) => l.script == 'chinese')) {
-      script = TextRecognitionScript.chinese;
-    } else if (activeLanguages.any((l) => l.script == 'japanese')) {
-      script = TextRecognitionScript.japanese;
-    } else if (activeLanguages.any((l) => l.script == 'korean')) {
-      script = TextRecognitionScript.korean;
     }
 
     final recognizer = TextRecognizer(script: script);
     final tempDir = await getTemporaryDirectory();
 
     // Prepare Searchable PDF Document
-    await UnicodePdfFontHelper.ensureLoaded();
-    final useUnicodeFonts = UnicodePdfFontHelper.hasUnicodeFonts;
     final outputPdfDoc = sf.PdfDocument();
-    final fallbackFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
+    final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
     final transparentBrush = sf.PdfSolidBrush(sf.PdfColor(0, 0, 0, 0)); // Invisible selectable text layer
 
     final pageOutputs = <OcrPageOutput>[];
@@ -246,14 +224,6 @@ class IntelligentOcrEngine {
     int scannedCount = 0;
     int totalWords = 0;
     final warnings = <String>[];
-
-    if (unsupportedForScanning.isNotEmpty) {
-      warnings.add(
-        'No on-device OCR model exists for ${unsupportedForScanning.join(', ')}. '
-        'Digital text is extracted exactly; scanned pages keep their original '
-        'visual content and only embedded Latin text is recognised.',
-      );
-    }
 
     // Stage 4: Processing Pages
     for (int i = 0; i < totalPages; i++) {
@@ -265,15 +235,6 @@ class IntelligentOcrEngine {
       final pageWidth = originalPage.size.width;
       final pageHeight = originalPage.size.height;
       outputPdfDoc.pageSettings.size = originalPage.size;
-
-      // If custom page selection is active and this page is not selected,
-      // preserve its original visual appearance without running OCR on it.
-      if (selectedPages != null && !selectedPages.contains(pageNum)) {
-        final template = originalPage.createTemplate();
-        final newPage = outputPdfDoc.pages.add();
-        newPage.graphics.drawPdfTemplate(template, const Offset(0, 0));
-        continue;
-      }
 
       final isScanned = analysis.scannedPages.contains(pageNum);
       String pageText = '';
@@ -291,7 +252,7 @@ class IntelligentOcrEngine {
 
         try {
           await for (final r in Printing.raster(bytes, pages: [i], dpi: dpi)
-              .timeout(const Duration(seconds: 15), onTimeout: (sink) => sink.close())
+              .timeout(const Duration(seconds: 2), onTimeout: (sink) => sink.close())
               .handleError((_) {})) {
             pagePng = await r.toPng();
             rasterWidth = r.width.toDouble();
@@ -356,15 +317,9 @@ class IntelligentOcrEngine {
           // Overlay transparent searchable text directly over recognized positions
           for (final wb in wordBoxes) {
             try {
-              final wbFont = useUnicodeFonts
-                  ? UnicodePdfFontHelper.selectFont(
-                      text: wb.text,
-                      size: wb.height.clamp(6.0, 24.0),
-                    )
-                  : fallbackFont;
               newPage.graphics.drawString(
                 wb.text,
-                wbFont,
+                font,
                 brush: transparentBrush,
                 bounds: Rect.fromLTWH(wb.left, wb.top, wb.width, wb.height),
               );

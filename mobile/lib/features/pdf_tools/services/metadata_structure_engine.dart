@@ -5,7 +5,6 @@ import 'dart:ui' show Offset, Rect;
 import 'package:flutter/material.dart' show Color;
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
-import '../../../core/utils/page_range_parser.dart';
 import '../../documents/models/document_model.dart';
 import 'local_pdf_service.dart';
 
@@ -56,12 +55,10 @@ class PdfMetadataModel {
 class CustomBookmarkItem {
   final String title;
   final int pageNumber; // 1-indexed
-  final List<CustomBookmarkItem> children;
 
   const CustomBookmarkItem({
     required this.title,
     required this.pageNumber,
-    this.children = const [],
   });
 }
 
@@ -250,7 +247,6 @@ class BookmarksEditorEngine {
   static Future<LocalPdfResult> addBookmarks({
     required File file,
     required List<CustomBookmarkItem> bookmarks,
-    bool replaceExisting = true,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
@@ -259,30 +255,17 @@ class BookmarksEditorEngine {
     final doc = sf.PdfDocument(inputBytes: bytes);
     final count = doc.pages.count;
 
-    if (replaceExisting) {
-      onProgress?.call(0.35, 'Updating document bookmarks...');
-      doc.bookmarks.clear();
-    }
+    onProgress?.call(0.35, 'Clearing existing bookmarks...');
+    doc.bookmarks.clear();
 
     onProgress?.call(0.55, 'Embedding ${bookmarks.length} chapter outlines...');
-    void addBookmarkRecursive(sf.PdfBookmark parent, CustomBookmarkItem item) {
-      final targetPageIdx = (item.pageNumber - 1).clamp(0, count - 1);
-      final targetPage = doc.pages[targetPageIdx];
-      final bm = parent.add(item.title);
-      bm.destination = sf.PdfDestination(targetPage, const Offset(0, 0));
-      for (final child in item.children) {
-        addBookmarkRecursive(bm, child);
-      }
-    }
-
-    for (final bmItem in bookmarks) {
+    for (int i = 0; i < bookmarks.length; i++) {
+      final bmItem = bookmarks[i];
       final targetPageIdx = (bmItem.pageNumber - 1).clamp(0, count - 1);
       final targetPage = doc.pages[targetPageIdx];
+
       final bm = doc.bookmarks.add(bmItem.title);
       bm.destination = sf.PdfDestination(targetPage, const Offset(0, 0));
-      for (final child in bmItem.children) {
-        addBookmarkRecursive(bm, child);
-      }
     }
 
     onProgress?.call(0.85, 'Saving structured PDF...');
@@ -314,86 +297,6 @@ class BookmarksEditorEngine {
       pageCount: count,
       sizeBytes: outBytes.length,
     );
-  }
-
-  /// Extracts real document headings or Table of Contents entries from a PDF.
-  /// Never invents fake headings; returns empty list if none are detected.
-  static Future<List<CustomBookmarkItem>> extractHeadingsAndToc(
-    File file, {
-    bool fromToc = false,
-  }) async {
-    final bytes = await file.readAsBytes();
-    final doc = sf.PdfDocument(inputBytes: bytes);
-    final count = doc.pages.count;
-    final extractor = sf.PdfTextExtractor(doc);
-    final results = <CustomBookmarkItem>[];
-
-    try {
-      if (fromToc) {
-        final scanPages = min(count, 6);
-        final tocLineRegex = RegExp(r'^(.+?)\s*[\.\s]{2,}(\d{1,4})\s*$');
-        for (int p = 0; p < scanPages; p++) {
-          final pageText = extractor.extractText(startPageIndex: p, endPageIndex: p);
-          final lines = pageText.split(RegExp(r'\r?\n'));
-          for (final rawLine in lines) {
-            final line = rawLine.trim();
-            final m = tocLineRegex.firstMatch(line);
-            if (m != null) {
-              final title = m.group(1)!.replaceAll(RegExp(r'[\.\s]+$'), '').trim();
-              final pageNum = int.tryParse(m.group(2)!) ?? 1;
-              if (title.length >= 2 && pageNum >= 1 && pageNum <= count) {
-                results.add(CustomBookmarkItem(title: title, pageNumber: pageNum));
-              }
-            }
-          }
-        }
-      }
-
-      if (results.isEmpty && !fromToc) {
-        for (int p = 0; p < count; p++) {
-          final textLines = extractor.extractTextLines(
-            startPageIndex: p,
-            endPageIndex: p,
-          );
-          if (textLines.isEmpty) continue;
-
-          // Compute average font size on page to identify larger heading lines
-          double totalFontSize = 0;
-          for (final l in textLines) {
-            totalFontSize += l.fontSize;
-          }
-          final avgFontSize = totalFontSize / textLines.length;
-
-          for (final line in textLines) {
-            final text = line.text.trim();
-            if (text.length < 3 || text.length > 90) continue;
-            if (RegExp(r'^\d+$').hasMatch(text)) continue; // skip standalone page numbers
-
-            final isLargerFont = line.fontSize >= avgFontSize * 1.18;
-            final isNumberedHeading = RegExp(r'^(\d+(\.\d+)*\.?\s+[A-Z]|Chapter\s+\d+|Section\s+\d+)', caseSensitive: false).hasMatch(text);
-            final isAllCapsHeading = text.length >= 4 &&
-                text.length <= 60 &&
-                text == text.toUpperCase() &&
-                RegExp(r'[A-Z]').hasMatch(text);
-
-            if (isLargerFont || isNumberedHeading || isAllCapsHeading) {
-              final alreadyAdded = results.any(
-                (r) => r.title.toLowerCase() == text.toLowerCase() && r.pageNumber == p + 1,
-              );
-              if (!alreadyAdded) {
-                results.add(CustomBookmarkItem(title: text, pageNumber: p + 1));
-              }
-            }
-            if (results.length >= 40) break;
-          }
-          if (results.length >= 40) break;
-        }
-      }
-    } finally {
-      doc.dispose();
-    }
-
-    return results;
   }
 }
 
@@ -493,7 +396,6 @@ class HeaderFooterEngine {
     double fontSize = 10,
     double margin = 36,
     Color textColor = const Color(0xFF4B5563),
-    String? pageRange,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
@@ -501,10 +403,6 @@ class HeaderFooterEngine {
     final bytes = await file.readAsBytes();
     final doc = sf.PdfDocument(inputBytes: bytes);
     final count = doc.pages.count;
-
-    final Set<int> targetPages = (pageRange != null && pageRange.trim().isNotEmpty)
-        ? Set<int>.from(PageRangeParser.parse(pageRange.trim(), count))
-        : Set<int>.from(List.generate(count, (i) => i + 1));
 
     final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, fontSize);
     final brush = sf.PdfSolidBrush(sf.PdfColor(
@@ -524,7 +422,6 @@ class HeaderFooterEngine {
 
     for (int i = 0; i < count; i++) {
       final pageNum = i + 1;
-      if (!targetPages.contains(pageNum)) continue;
       onProgress?.call(0.20 + (0.70 * (i / count)), 'Formatting header & footer on page $pageNum/$count...');
       final page = doc.pages[i];
       final pSize = page.size;
@@ -615,95 +512,41 @@ class HeaderFooterEngine {
 // ============================================================================
 
 class RemoveAnnotationsEngine {
-  static String _classifyAnnotation(sf.PdfAnnotation annot) {
-    final typeName = annot.runtimeType.toString().toLowerCase();
-    if (typeName.contains('widget') || typeName.contains('field')) return 'FormField';
-    if (typeName.contains('highlight') || typeName.contains('textmarkup')) return 'Highlight';
-    if (typeName.contains('popup')) return 'Popup';
-    if (typeName.contains('ink') || typeName.contains('freehand')) return 'Ink';
-    if (typeName.contains('link') || typeName.contains('uri')) return 'Link';
-    if (typeName.contains('stamp')) return 'Stamp';
-    if (typeName.contains('text') || typeName.contains('note')) return 'Note';
-    if (typeName.contains('line') || typeName.contains('square') || typeName.contains('circle') || typeName.contains('polygon')) {
-      return 'Shape';
-    }
-    return 'Other';
-  }
-
-  /// Inspects a PDF and returns a map of removable annotation type -> count.
-  /// Excludes interactive FormField widgets by default.
-  static Future<Map<String, int>> inspectAnnotationTypes(File file) async {
-    if (!file.existsSync()) return const {};
-    final bytes = await file.readAsBytes();
-    final doc = sf.PdfDocument(inputBytes: bytes);
-    final counts = <String, int>{};
-    try {
-      for (int i = 0; i < doc.pages.count; i++) {
-        final page = doc.pages[i];
-        try {
-          for (int j = 0; j < page.annotations.count; j++) {
-            final kind = _classifyAnnotation(page.annotations[j]);
-            if (kind == 'FormField') continue;
-            counts[kind] = (counts[kind] ?? 0) + 1;
-          }
-        } catch (_) {}
-      }
-    } finally {
-      doc.dispose();
-    }
-    return counts;
-  }
-
-  /// Strips all or selected annotation types (sticky notes, highlights, freehand inks, popups)
-  /// while preserving document pages, text, form fields, links (unless selected), and vector graphics.
+  /// Strips all annotations (sticky notes, highlights, freehand inks, popups)
+  /// while preserving document pages, text, and vector graphics.
   static Future<LocalPdfResult> removeAnnotations({
     required File file,
-    List<String>? selectedTypes,
-    String? pageRange,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
     onProgress?.call(0.15, 'Scanning document pages for annotations...');
     final bytes = await file.readAsBytes();
     final doc = sf.PdfDocument(inputBytes: bytes);
-    doc.fileStructure.incrementalUpdate = false;
     final count = doc.pages.count;
-    final Set<int> targetPages = (pageRange != null && pageRange.trim().isNotEmpty)
-        ? Set<int>.from(PageRangeParser.parse(pageRange.trim(), count))
-        : Set<int>.from(List.generate(count, (i) => i + 1));
-    final filterSet = (selectedTypes != null && selectedTypes.isNotEmpty)
-        ? selectedTypes.map((e) => e.toLowerCase()).toSet()
-        : null;
 
     int totalRemoved = 0;
     for (int i = 0; i < count; i++) {
-      if (!targetPages.contains(i + 1)) continue;
       onProgress?.call(0.20 + (0.65 * (i / count)), 'Removing annotations on page ${i + 1}/$count...');
       final page = doc.pages[i];
       try {
-        for (int j = page.annotations.count - 1; j >= 0; j--) {
-          final annot = page.annotations[j];
-          final kind = _classifyAnnotation(annot).toLowerCase();
-          if (kind == 'formfield') continue;
-          if (filterSet == null && kind == 'link') continue;
-          if (filterSet == null || filterSet.contains(kind)) {
-            try {
-              page.annotations.remove(annot);
-              totalRemoved++;
-            } catch (_) {}
+        final annotCount = page.annotations.count;
+        if (annotCount > 0) {
+          totalRemoved += annotCount;
+          while (page.annotations.count > 0) {
+            page.annotations.remove(page.annotations[0]);
           }
         }
       } catch (_) {}
     }
 
     onProgress?.call(0.90, 'Saving cleaned PDF document ($totalRemoved annotations removed)...');
-    final outBytes = await doc.save();
+    final outBytes = doc.saveSync();
     doc.dispose();
 
     final vaultDir = await LocalPdfService.getLocalVaultDirectory();
     final baseName = outputTitle?.trim().isNotEmpty == true
         ? outputTitle!.trim()
-        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(RegExp(r"\.pdf$", caseSensitive: false), "")}_clean';
+        : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_clean';
     final outFile = File('${vaultDir.path}/$baseName.pdf');
     await outFile.writeAsBytes(outBytes);
 

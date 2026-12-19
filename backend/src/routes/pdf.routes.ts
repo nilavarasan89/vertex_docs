@@ -25,9 +25,9 @@ function mapPdfPathToOp(path: string): DocumentOperationType {
   return "OTHER";
 }
 
-// All PDF processing routes require authentication.
-// Cloud Vault subscription is enforced selectively when accessing or saving Cloud Vault documents.
+// All PDF processing routes require authentication and active cloud subscription access
 pdfRouter.use(authenticateToken);
+pdfRouter.use(requireCloudAccess);
 pdfRouter.use((req, res, next) => {
   const start = Date.now();
   res.on("finish", () => {

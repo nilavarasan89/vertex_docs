@@ -266,21 +266,18 @@ class DocumentApiService {
       fields: fields.isNotEmpty ? fields : null,
     );
 
-    if (response is Map && (response.containsKey('document') || response.containsKey('fileBase64'))) {
-      final rawDoc = response['document'];
-      final docMap = rawDoc is Map ? Map<String, dynamic>.from(rawDoc) : null;
-      final document = docMap != null ? DocumentModel.fromJson(docMap) : null;
-      final totalPages = (response['totalPages'] as int?) ??
-          (docMap?['totalPages'] is int ? docMap!['totalPages'] as int : 0);
-      final downloadUrl = docMap?['downloadUrl']?.toString();
+    if (response is Map && response.containsKey('document')) {
+      final docMap = response['document'] as Map<String, dynamic>;
+      final document = DocumentModel.fromJson(docMap);
+      final totalPages =
+          docMap['totalPages'] is int ? docMap['totalPages'] as int : 0;
+      final downloadUrl = docMap['downloadUrl']?.toString();
 
       return {
         'message':
             response['message']?.toString() ??
             'Documents merged successfully',
         'document': document,
-        'fileBase64': response['fileBase64'],
-        'fileName': response['fileName'],
         'totalPages': totalPages,
         'downloadUrl': downloadUrl,
       };

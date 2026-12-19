@@ -15,18 +15,7 @@ class AiHistoryEntry {
     required this.metadata,
   });
 
-  String get title =>
-      metadata['generatedFileName'] as String? ??
-      metadata['title'] as String? ??
-      'Document AI Task';
-
-  String? get toolId => metadata['toolId'] as String?;
-  String get toolName => metadata['toolName'] as String? ?? operationLabel;
-  String? get originalFileName => metadata['originalFileName'] as String?;
-  String? get generatedFileName =>
-      metadata['generatedFileName'] as String? ?? metadata['title'] as String?;
-  String? get outputFilePath => metadata['outputFilePath'] as String?;
-  int? get fileSizeBytes => (metadata['fileSizeBytes'] as num?)?.toInt();
+  String get title => metadata['title'] as String? ?? 'Document AI Task';
 
   String get previewSnippet {
     if (metadata['summary'] != null) {
@@ -42,16 +31,10 @@ class AiHistoryEntry {
     if (metadata['questionCount'] != null) {
       return 'Generated ${metadata['questionCount']} grounded questions (${metadata['difficulty'] ?? 'Medium'}).';
     }
-    if (originalFileName != null && generatedFileName != null) {
-      return '$originalFileName → $generatedFileName';
-    }
     return 'Operation completed successfully.';
   }
 
   String get operationLabel {
-    if (metadata['toolName'] != null && metadata['toolName'].toString().isNotEmpty) {
-      return metadata['toolName'].toString();
-    }
     switch (jobType) {
       case 'SUMMARIZATION':
         return 'Summarizer';
@@ -62,21 +45,10 @@ class AiHistoryEntry {
         return 'PDF to Markdown';
       case 'QUESTION_GENERATION':
         return 'AI Question Generator';
-      case 'PDF_TOOL':
-        return 'PDF Tool';
       default:
         return jobType;
     }
   }
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'jobType': jobType,
-        'status': status,
-        if (documentId != null) 'documentId': documentId,
-        'createdAt': createdAt.toIso8601String(),
-        'metadata': metadata,
-      };
 
   factory AiHistoryEntry.fromJson(Map<String, dynamic> json) {
     DateTime parsedDate = DateTime.now();

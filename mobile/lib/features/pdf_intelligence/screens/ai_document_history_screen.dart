@@ -1,16 +1,10 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../documents/models/document_model.dart';
-import '../../preview/screens/pdf_preview_screen.dart';
 import '../models/ai_document_history_model.dart';
 import '../services/ai_intelligence_api_service.dart';
-import '../services/local_ai_history_service.dart';
 
 class AiDocumentHistoryScreen extends StatefulWidget {
   final String? initialFilter;
@@ -33,10 +27,8 @@ class _AiDocumentHistoryScreenState extends State<AiDocumentHistoryScreen> {
 
   final List<Map<String, String>> _filterOptions = [
     {'label': 'All Operations', 'value': 'ALL'},
-    {'label': 'PDF Tools', 'value': 'PDF_TOOL'},
     {'label': 'Summaries', 'value': 'SUMMARIZATION'},
     {'label': 'Translations', 'value': 'TRANSLATION'},
-    {'label': 'Questions', 'value': 'QUESTION_GENERATION'},
     {'label': 'Markdown', 'value': 'CONVERSION'},
   ];
 
@@ -61,102 +53,20 @@ class _AiDocumentHistoryScreenState extends State<AiDocumentHistoryScreen> {
       _errorMessage = null;
     });
 
-    List<AiHistoryEntry> localList = [];
     try {
-      localList = await LocalAiHistoryService.getHistory(
+      final list = await AiIntelligenceApiService.getHistory(
         type: _selectedFilter,
       );
-    } catch (_) {}
-
-    List<AiHistoryEntry> remoteList = [];
-    String? remoteErr;
-    try {
-      remoteList = await AiIntelligenceApiService.getHistory(
-        type: _selectedFilter,
-      );
+      setState(() {
+        _historyList = list;
+        _isLoading = false;
+      });
     } catch (e) {
-      remoteErr = e.toString().replaceFirst('Exception: ', '');
+      setState(() {
+        _isLoading = false;
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
+      });
     }
-
-    final merged = <AiHistoryEntry>[...localList, ...remoteList]
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-
-    if (!mounted) return;
-    setState(() {
-      _historyList = merged;
-      _isLoading = false;
-      _errorMessage = merged.isEmpty ? remoteErr : null;
-    });
-  }
-
-  String _formatFileSize(int? bytes) {
-    if (bytes == null || bytes <= 0) return '';
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
-  }
-
-  Future<void> _openHistoryFile(AiHistoryEntry entry) async {
-    final path = entry.outputFilePath;
-    if (path == null || path.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No local output file attached to this history entry.')),
-      );
-      return;
-    }
-    final file = File(path);
-    if (!await file.exists()) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('File "${entry.generatedFileName ?? entry.title}" was moved or deleted from storage.'),
-            backgroundColor: AppColors.error,
-          ),
-        );
-      }
-      return;
-    }
-    if (path.toLowerCase().endsWith('.pdf') && mounted) {
-      final stat = await file.stat();
-      final displayName = entry.generatedFileName ?? entry.title;
-      final previewDoc = DocumentModel(
-        id: entry.id,
-        title: displayName,
-        fileName: displayName,
-        mimeType: 'application/pdf',
-        fileSizeBytes: entry.fileSizeBytes ?? stat.size,
-        storagePath: path,
-        fileExtension: 'pdf',
-        createdAt: entry.createdAt,
-        updatedAt: entry.createdAt,
-        syncStatus: SyncStatus.localOnly,
-      );
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => PdfPreviewScreen(document: previewDoc),
-        ),
-      );
-    } else if (mounted) {
-      _showDetailModal(entry);
-    }
-  }
-
-  Future<void> _shareHistoryFile(AiHistoryEntry entry) async {
-    final path = entry.outputFilePath;
-    if (path != null && path.isNotEmpty) {
-      final file = File(path);
-      if (await file.exists()) {
-        await Share.shareXFiles([XFile(path)], text: entry.title);
-        return;
-      }
-    }
-    final text = entry.metadata['fullSummary'] ??
-        entry.metadata['summary'] ??
-        entry.metadata['translatedText'] ??
-        entry.metadata['markdown'] ??
-        entry.previewSnippet;
-    await Share.share(text.toString(), subject: entry.title);
   }
 
   Future<void> _deleteEntry(AiHistoryEntry entry) async {
@@ -183,11 +93,7 @@ class _AiDocumentHistoryScreenState extends State<AiDocumentHistoryScreen> {
 
     if (confirmed == true) {
       try {
-        if (entry.id.startsWith('local_hist_')) {
-          await LocalAiHistoryService.deleteEntry(entry.id);
-        } else {
-          await AiIntelligenceApiService.deleteHistory(entry.id);
-        }
+        await AiIntelligenceApiService.deleteHistory(entry.id);
         setState(() {
           _historyList.removeWhere((item) => item.id == entry.id);
         });
@@ -311,58 +217,28 @@ class _AiDocumentHistoryScreenState extends State<AiDocumentHistoryScreen> {
               const SizedBox(height: 20),
               Row(
                 children: [
-                  if (entry.outputFilePath != null &&
-                      entry.outputFilePath!.isNotEmpty) ...[
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primary,
-                          foregroundColor: Colors.white,
-                        ),
-                        onPressed: () {
-                          Navigator.of(ctx).pop();
-                          _openHistoryFile(entry);
-                        },
-                        icon: const Icon(Icons.visibility_rounded, size: 16),
-                        label: const Text('Open'),
-                      ),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        final content =
+                            entry.metadata['fullSummary'] ??
+                            entry.metadata['summary'] ??
+                            entry.metadata['translatedText'] ??
+                            entry.metadata['markdown'] ??
+                            entry.previewSnippet;
+                        Clipboard.setData(ClipboardData(text: content));
+                        Navigator.of(ctx).pop();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Content copied to clipboard!'),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copy Output'),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () {
-                          Navigator.of(ctx).pop();
-                          _shareHistoryFile(entry);
-                        },
-                        icon: const Icon(Icons.share_rounded, size: 16),
-                        label: const Text('Share'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                  ] else ...[
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () {
-                          final content =
-                              entry.metadata['fullSummary'] ??
-                              entry.metadata['summary'] ??
-                              entry.metadata['translatedText'] ??
-                              entry.metadata['markdown'] ??
-                              entry.previewSnippet;
-                          Clipboard.setData(ClipboardData(text: content));
-                          Navigator.of(ctx).pop();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Content copied to clipboard!'),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.copy_rounded, size: 16),
-                        label: const Text('Copy Output'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
+                  ),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
@@ -578,14 +454,9 @@ class _AiDocumentHistoryScreenState extends State<AiDocumentHistoryScreen> {
         entry.jobType == 'MARKDOWN_CONVERSION') {
       badgeColor = const Color(0xFF4F46E5);
       icon = Icons.code_rounded;
-    } else if (entry.jobType == 'PDF_TOOL') {
-      badgeColor = const Color(0xFF0F766E);
-      icon = Icons.picture_as_pdf_rounded;
     }
 
-    final sizeStr = _formatFileSize(entry.fileSizeBytes);
-    final dateStr = DateFormat('MMM dd, yyyy • HH:mm').format(entry.createdAt) +
-        (sizeStr.isNotEmpty ? ' • $sizeStr' : '');
+    final dateStr = DateFormat('MMM dd, yyyy • HH:mm').format(entry.createdAt);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -656,37 +527,11 @@ class _AiDocumentHistoryScreenState extends State<AiDocumentHistoryScreen> {
                   PopupMenuButton<String>(
                     icon: const Icon(Icons.more_vert_rounded, size: 18),
                     onSelected: (val) {
-                      if (val == 'open') {
-                        _openHistoryFile(entry);
-                      } else if (val == 'share') {
-                        _shareHistoryFile(entry);
-                      } else if (val == 'delete') {
+                      if (val == 'delete') {
                         _deleteEntry(entry);
                       }
                     },
                     itemBuilder: (ctx) => [
-                      if (entry.outputFilePath != null &&
-                          entry.outputFilePath!.isNotEmpty)
-                        const PopupMenuItem(
-                          value: 'open',
-                          child: Row(
-                            children: [
-                              Icon(Icons.visibility_rounded, size: 18),
-                              SizedBox(width: 8),
-                              Text('Open / Preview'),
-                            ],
-                          ),
-                        ),
-                      const PopupMenuItem(
-                        value: 'share',
-                        child: Row(
-                          children: [
-                            Icon(Icons.share_rounded, size: 18),
-                            SizedBox(width: 8),
-                            Text('Share'),
-                          ],
-                        ),
-                      ),
                       const PopupMenuItem(
                         value: 'delete',
                         child: Row(

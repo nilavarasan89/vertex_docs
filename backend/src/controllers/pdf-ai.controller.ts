@@ -8,7 +8,6 @@ import {
 } from "../services/pdf-intelligence.service";
 import { DocumentService } from "../services/document.service";
 import { S3Service } from "../services/s3.service";
-import { assertCloudAccess } from "../middlewares/subscription.middleware";
 import { prisma } from "../lib/prisma";
 
 export class PdfAiController {
@@ -31,7 +30,6 @@ export class PdfAiController {
 
     const documentId = req.body.documentId;
     if (documentId) {
-      await assertCloudAccess(userId, req.method);
       const doc = await prisma.document.findFirst({
         where: { id: documentId, userId },
       });
@@ -98,10 +96,8 @@ export class PdfAiController {
         "QUICK",
         "DETAILED",
         "BULLET",
-        "PAGE_WISE",
         "EXECUTIVE",
         "CHAPTER",
-        "STUDY_NOTES",
         "CUSTOM",
       ];
       const mode: SummaryMode = validModes.includes(rawMode as SummaryMode)
@@ -109,16 +105,12 @@ export class PdfAiController {
         : "QUICK";
 
       const customInstruction = req.body.customInstruction;
-      const language = req.body.language;
-      const summaryLength = req.body.summaryLength;
 
       const result = await PdfIntelligenceService.summarize(userId, {
         fileBuffer,
         fileName,
         mode,
         customInstruction,
-        language,
-        summaryLength,
         documentId,
       });
 

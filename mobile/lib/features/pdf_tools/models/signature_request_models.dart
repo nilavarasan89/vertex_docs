@@ -225,36 +225,6 @@ class SignatureFieldItem {
     this.signedAt,
   });
 
-  SignatureFieldItem copyWith({
-    String? id,
-    String? recipientId,
-    String? recipientEmail,
-    SignatureFieldType? fieldType,
-    int? pageIndex,
-    double? normalizedX,
-    double? normalizedY,
-    double? normalizedWidth,
-    double? normalizedHeight,
-    bool? isRequired,
-    String? value,
-    DateTime? signedAt,
-  }) {
-    return SignatureFieldItem(
-      id: id ?? this.id,
-      recipientId: recipientId ?? this.recipientId,
-      recipientEmail: recipientEmail ?? this.recipientEmail,
-      fieldType: fieldType ?? this.fieldType,
-      pageIndex: pageIndex ?? this.pageIndex,
-      normalizedX: normalizedX ?? this.normalizedX,
-      normalizedY: normalizedY ?? this.normalizedY,
-      normalizedWidth: normalizedWidth ?? this.normalizedWidth,
-      normalizedHeight: normalizedHeight ?? this.normalizedHeight,
-      isRequired: isRequired ?? this.isRequired,
-      value: value ?? this.value,
-      signedAt: signedAt ?? this.signedAt,
-    );
-  }
-
   factory SignatureFieldItem.fromJson(Map<String, dynamic> json) {
     return SignatureFieldItem(
       id: json['id'] as String? ?? '',
