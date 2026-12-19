@@ -1,0 +1,46 @@
+# Render Blueprint for Vertex Docs Backend (Staging / Development)
+# Separate from the existing production service; does not modify production.
+# Deploy only after configuring secret environment variables in the Render Dashboard.
+
+services:
+  - type: web
+    name: vertex-docs-backend-staging
+    runtime: node
+    rootDir: backend
+    region: ohio
+    plan: starter
+    autoDeploy: false
+    buildCommand: npm ci && npx prisma generate && npm run build
+    startCommand: node dist/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: STORAGE_DRIVER
+        value: local
+      - key: AI_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_TIMEOUT_MS
+        value: "30000"
+      - key: ALLOW_STAGING_REGISTRATION
+        value: "true"
+      # Neon Pooled Connection String (use -pooler endpoint with pgbouncer=true&sslmode=require&connect_timeout=15&pool_timeout=15)
+      - key: DATABASE_URL
+        sync: false
+      # Neon Direct Connection String (non-pooler endpoint for Prisma migrations)
+      - key: DIRECT_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

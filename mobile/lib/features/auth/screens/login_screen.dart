@@ -1,0 +1,538 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../../core/constants/app_colors.dart';
+import '../../../core/services/external_pdf_intent_service.dart';
+import '../../../shared/widgets/custom_text_field.dart';
+import '../../../shared/widgets/google_logo.dart';
+import '../../../shared/widgets/primary_button.dart';
+import '../../../shared/widgets/vertex_logo.dart';
+import '../../documents/providers/document_provider.dart';
+import '../../pdf_tools/screens/edit_pdf_screen.dart';
+import '../../profile/screens/server_config_dialog.dart';
+import '../providers/auth_provider.dart';
+import 'forgot_password_screen.dart';
+import 'register_screen.dart';
+
+class LoginScreen extends StatefulWidget {
+  final String? initialEmail;
+
+  const LoginScreen({super.key, this.initialEmail});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _emailController;
+  final _passwordController = TextEditingController();
+  bool _isPasswordVisible = false;
+  bool _isGoogleSigningIn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _emailController = TextEditingController(text: widget.initialEmail ?? '');
+  }
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitLogin() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    FocusScope.of(context).unfocus();
+    final authProvider = context.read<AuthProvider>();
+
+    final normalizedEmail = _emailController.text.trim().toLowerCase();
+    final success = await authProvider.login(
+      email: normalizedEmail,
+      password: _passwordController.text,
+    );
+
+    if (success && mounted) {
+      final user = authProvider.currentUser;
+      if (user != null) {
+        final docProvider = context.read<DocumentProvider>();
+        docProvider.setUserId(user.id);
+        docProvider.updateSubscriptionStatus(
+          user.hasCloudAccess,
+          user.storagePlan,
+        );
+        docProvider.loadDocuments(user.id);
+      }
+      final targetRoute = '/dashboard';
+      Navigator.of(context).pushReplacementNamed(targetRoute);
+      final pendingExternal = ExternalPdfIntentService.instance
+          .consumePendingSaveAfterLogin();
+      if (pendingExternal != null) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => EditPdfScreen(
+              initialFile: pendingExternal.file,
+              initialFileName: pendingExternal.fileName,
+              externalPdfFile: pendingExternal,
+              autoSaveExternal: true,
+            ),
+          ),
+        );
+      }
+    } else if (mounted && authProvider.errorMessage != null) {
+      final msg = authProvider.errorMessage!;
+      final isUnknownUser =
+          msg.toLowerCase().contains('register') ||
+          msg.toLowerCase().contains('no account');
+      final isWrongPassword = msg.toLowerCase().contains('incorrect password');
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 5),
+          action: isUnknownUser
+              ? SnackBarAction(
+                  label: 'Register',
+                  textColor: Colors.white,
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (ctx) => const RegisterScreen(),
+                      ),
+                    );
+                  },
+                )
+              : isWrongPassword
+              ? SnackBarAction(
+                  label: 'Reset',
+                  textColor: Colors.white,
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (ctx) =>
+                            ForgotPasswordScreen(initialEmail: normalizedEmail),
+                      ),
+                    );
+                  },
+                )
+              : null,
+        ),
+      );
+    }
+  }
+
+  Future<void> _submitGoogleLogin() async {
+    if (_isGoogleSigningIn) return;
+
+    FocusScope.of(context).unfocus();
+    setState(() => _isGoogleSigningIn = true);
+
+    final authProvider = context.read<AuthProvider>();
+    final success = await authProvider.signInWithGoogle();
+
+    if (!mounted) return;
+    setState(() => _isGoogleSigningIn = false);
+
+    if (success) {
+      final user = authProvider.currentUser;
+      if (user != null) {
+        final docProvider = context.read<DocumentProvider>();
+        docProvider.setUserId(user.id);
+        docProvider.updateSubscriptionStatus(
+          user.hasCloudAccess,
+          user.storagePlan,
+        );
+        docProvider.loadDocuments(user.id);
+      }
+      final targetRoute = '/dashboard';
+      Navigator.of(context).pushReplacementNamed(targetRoute);
+      final pendingExternal = ExternalPdfIntentService.instance
+          .consumePendingSaveAfterLogin();
+      if (pendingExternal != null) {
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => EditPdfScreen(
+              initialFile: pendingExternal.file,
+              initialFileName: pendingExternal.fileName,
+              externalPdfFile: pendingExternal,
+              autoSaveExternal: true,
+            ),
+          ),
+        );
+      }
+    } else if (authProvider.errorMessage != null) {
+      final msg = authProvider.errorMessage!;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 5),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final authProvider = context.watch<AuthProvider>();
+    final screenHeight = MediaQuery.of(context).size.height;
+    final isCompact = screenHeight < 720;
+
+    return Scaffold(
+      backgroundColor: AppColors.backgroundColor(context),
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        toolbarHeight: isCompact ? 38 : 46,
+        actions: [
+          IconButton(
+            tooltip: 'Server Connectivity Settings',
+            icon: Icon(
+              Icons.dns_rounded,
+              color: AppColors.textSecondaryColor(context),
+              size: 20,
+            ),
+            onPressed: () => ServerConfigDialog.show(context),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.symmetric(
+              horizontal: isCompact ? 20.0 : 24.0,
+              vertical: isCompact ? 4.0 : 12.0,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Brand Icon & Badge
+                    Center(
+                      child: VertexLogo(
+                        size: isCompact ? 46 : 60,
+                        showText: false,
+                      ),
+                    ),
+                    SizedBox(height: isCompact ? 10 : 16),
+
+                    // Header Titles
+                    Text(
+                      'Welcome to Vertex Docs',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: isCompact ? 20 : 23,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textColor(context),
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Secure on-device & cloud document intelligence',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: isCompact ? 12.5 : 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.textSecondaryColor(context),
+                      ),
+                    ),
+                    SizedBox(height: isCompact ? 14 : 22),
+
+                    // Card Container
+                    Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isCompact ? 18.0 : 24.0,
+                        vertical: isCompact ? 16.0 : 22.0,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceCardColor(context),
+                        borderRadius: BorderRadius.circular(
+                          isCompact ? 20 : 24,
+                        ),
+                        border: Border.all(
+                          color: AppColors.borderColor(context),
+                        ),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x0A101638),
+                            blurRadius: 20,
+                            offset: Offset(0, 8),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // Email Field
+                          CustomTextField(
+                            label: 'Email Address',
+                            hint: 'name@example.com',
+                            controller: _emailController,
+                            keyboardType: TextInputType.emailAddress,
+                            prefixIcon: Icons.email_outlined,
+                            validator: (value) {
+                              if (value == null || value.trim().isEmpty) {
+                                return 'Email is required';
+                              }
+                              final regex = RegExp(
+                                r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$',
+                              );
+                              if (!regex.hasMatch(value.trim())) {
+                                return 'Please enter a valid email address';
+                              }
+                              return null;
+                            },
+                          ),
+                          SizedBox(height: isCompact ? 12 : 16),
+
+                          // Password Field
+                          CustomTextField(
+                            label: 'Password',
+                            hint: 'Enter your password',
+                            controller: _passwordController,
+                            isPassword: true,
+                            isPasswordVisible: _isPasswordVisible,
+                            prefixIcon: Icons.lock_outline_rounded,
+                            onTogglePasswordVisibility: () {
+                              setState(() {
+                                _isPasswordVisible = !_isPasswordVisible;
+                              });
+                            },
+                            validator: (value) {
+                              if (value == null || value.isEmpty) {
+                                return 'Password is required';
+                              }
+                              if (value.length < 6) {
+                                return 'Password must be at least 6 characters';
+                              }
+                              return null;
+                            },
+                          ),
+                          SizedBox(height: isCompact ? 8 : 10),
+
+                          // Forgot Password Action
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton(
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (context) => ForgotPasswordScreen(
+                                      initialEmail: _emailController.text
+                                          .trim(),
+                                    ),
+                                  ),
+                                );
+                              },
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: Text(
+                                'Forgot Password?',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.primaryColor(context),
+                                ),
+                              ),
+                            ),
+                          ),
+                          SizedBox(height: isCompact ? 14 : 20),
+
+                          // Login Button
+                          PrimaryButton(
+                            label: 'Sign In',
+                            height: isCompact ? 48 : 52,
+                            isLoading:
+                                authProvider.isLoading && !_isGoogleSigningIn,
+                            onPressed: _isGoogleSigningIn ? null : _submitLogin,
+                          ),
+                          SizedBox(height: isCompact ? 12 : 16),
+
+                          // OR Divider
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Divider(
+                                  color: AppColors.borderColor(context),
+                                  thickness: 1,
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                ),
+                                child: Text(
+                                  'OR',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.textSecondaryColor(context)
+                                        .withValues(alpha: 0.8),
+                                    letterSpacing: 0.8,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Divider(
+                                  color: AppColors.borderColor(context),
+                                  thickness: 1,
+                                ),
+                              ),
+                            ],
+                          ),
+                          SizedBox(height: isCompact ? 12 : 16),
+
+                          // Continue with Google Button - Guaranteed visible unconditionally
+                          Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              onTap:
+                                  (authProvider.isLoading || _isGoogleSigningIn)
+                                  ? null
+                                  : _submitGoogleLogin,
+                              borderRadius: BorderRadius.circular(16),
+                              child: Container(
+                                height: isCompact ? 48 : 52,
+                                decoration: BoxDecoration(
+                                  color: AppColors.isDarkMode(context)
+                                      ? AppColors.darkSecondaryCard
+                                      : Colors.white,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: AppColors.isDarkMode(context)
+                                        ? AppColors.darkBorder
+                                        : const Color(0xFFD3D8E0),
+                                    width: 1.2,
+                                  ),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x06000000),
+                                      blurRadius: 8,
+                                      offset: Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                  ),
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      if (_isGoogleSigningIn) ...[
+                                        SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.2,
+                                            valueColor:
+                                                AlwaysStoppedAnimation<Color>(
+                                                  AppColors.primaryColor(
+                                                    context,
+                                                  ),
+                                                ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Flexible(
+                                          child: Text(
+                                            'Connecting to Google...',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppColors.textColor(
+                                                context,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ] else ...[
+                                        const GoogleLogo(size: 20),
+                                        const SizedBox(width: 10),
+                                        Flexible(
+                                          child: Text(
+                                            'Continue with Google',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w600,
+                                              color:
+                                                  AppColors.isDarkMode(context)
+                                                  ? AppColors.darkTextPrimary
+                                                  : const Color(0xFF1F1F1F),
+                                              letterSpacing: 0.1,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(height: isCompact ? 14 : 22),
+
+                    // Sign Up Prompt
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          "Don't have an account? ",
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: AppColors.textSecondaryColor(context),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (context) => const RegisterScreen(),
+                              ),
+                            );
+                          },
+                          child: Text(
+                            'Create Account',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.primaryColor(context),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    SizedBox(height: isCompact ? 8 : 16),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

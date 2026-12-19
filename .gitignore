@@ -1,0 +1,102 @@
+# ==========================================
+# Vertex Docs Mobile — Monorepo .gitignore
+# ==========================================
+
+# --- Environment & Secrets ---
+.env
+.env.*
+.env.local
+.env.*.local
+!.env.example
+!.env.production.example
+*.pem
+*.key
+*.cert
+*.pfx
+
+# --- Node.js / Backend ---
+node_modules/
+dist/
+uploads/
+/backend/storage/
+backend/storage/
+!mobile/lib/core/storage/
+!mobile/lib/core/storage/**
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.dump
+*.db
+
+
+# --- Prisma & Database Backups ---
+*.db
+*.db-journal
+backups/
+
+# --- Flutter & Dart ---
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.widget_preview/
+app.*.symbols
+app.*.map.json
+android/app/debug
+android/app/profile
+android/app/release
+
+# --- Android Studio / IntelliJ / IDE ---
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# --- Operating System Artifacts ---
+.DS_Store
+Thumbs.db
+ehthumbs.db
+desktop.ini
+*.swp
+*.bak
+
+
+# --- Android Release Signing & Local Config ---
+key.properties
+local.properties
+*.jks
+*.keystore
+*.p12
+*.p8
+!key.properties.example
+.gradle/
+*.apk
+*.aab
+VertexDocs-Team-Release/
+
+# --- Temporary & Documentation Screenshots ---
+docs/**/*.png
+docs/**/*.jpg
+docs/**/*.jpeg
+*.tmp
+
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+env/
+venv/
+ENV/
+*.egg-info/
+
