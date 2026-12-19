@@ -1,14 +1,10 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/config/api_config.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/localization/app_localizations.dart';
-import '../../../core/network/api_exceptions.dart';
 import '../../../core/storage/preference_storage.dart';
-import '../../../core/storage/token_storage.dart';
 import '../../auth/services/auth_api_service.dart';
 
 class ServerConfigDialog extends StatefulWidget {
@@ -65,7 +61,7 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
   String _computeTargetUrl() {
     switch (_selectedMode) {
       case ConnectionMode.production:
-        return ApiConfig.defaultCloudUrl;
+        return ApiConfig.productionDefaultUrl;
       case ConnectionMode.usb:
         return ApiConfig.usbDefaultUrl;
       case ConnectionMode.wifi:
@@ -85,7 +81,7 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
       _selectedMode = mode;
       _healthResult = null;
       if (mode == ConnectionMode.production) {
-        _urlController.text = ApiConfig.defaultCloudUrl;
+        _urlController.text = ApiConfig.productionDefaultUrl;
       } else if (mode == ConnectionMode.usb) {
         _urlController.text = ApiConfig.usbDefaultUrl;
       } else if (mode == ConnectionMode.wifi) {
@@ -99,42 +95,8 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
     });
   }
 
-  String? _validateCurrentInput() {
-    if (_selectedMode == ConnectionMode.custom) {
-      final raw = _urlController.text.trim();
-      if (raw.isEmpty || !ApiConfig.isValidUrl(raw)) {
-        return 'Please enter a valid HTTP or HTTPS backend URL (e.g., https://example.com/api).';
-      }
-    } else if (_selectedMode == ConnectionMode.wifi) {
-      final ip = _wifiIpController.text.trim();
-      if (ip.isNotEmpty && !ApiConfig.isValidUrl(ApiConfig.buildWifiUrl(ip))) {
-        return 'Please enter a valid LAN IP address (e.g., 192.168.1.6).';
-      }
-    }
-    return null;
-  }
-
-  Future<ServerHealthResult?> _testConnection() async {
-    final validationError = _validateCurrentInput();
-    if (validationError != null) {
-      final invalidResult = ServerHealthResult(
-        isHealthy: false,
-        backendRunning: false,
-        databaseConnected: false,
-        message: validationError,
-        failureTitle: 'Invalid Backend URL',
-        failureReason: ConnectionFailureReason.wrongUrl,
-        mode: _selectedMode,
-      );
-      setState(() {
-        _healthResult = invalidResult;
-      });
-      return invalidResult;
-    }
-
+  Future<void> _testConnection() async {
     final targetUrl = _computeTargetUrl();
-    final isCloud = _selectedMode == ConnectionMode.production ||
-        targetUrl.toLowerCase().startsWith('https://');
 
     setState(() {
       _testingConnection = true;
@@ -143,44 +105,18 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
 
     final result = await AuthApiService.testServerHealthDetailed(
       baseUrl: targetUrl,
-      timeout: isCloud
-          ? const Duration(seconds: 45)
-          : const Duration(seconds: 12),
+      timeout: const Duration(seconds: 10),
     );
 
-    if (!mounted) return result;
+    if (!mounted) return;
     setState(() {
       _testingConnection = false;
       _healthResult = result;
     });
-    return result;
-  }
-
-  Future<void> _testAndApply() async {
-    final result = await _testConnection();
-    if (!mounted) return;
-    if (result != null && result.isHealthy) {
-      await _saveAndApply();
-    }
   }
 
   Future<void> _saveAndApply() async {
-    final validationError = _validateCurrentInput();
-    if (validationError != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(validationError),
-          backgroundColor: AppColors.error,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
     final targetUrl = _computeTargetUrl();
-    final previousUrl = _currentlyActiveUrl;
-    final isCloud = _selectedMode == ConnectionMode.production ||
-        targetUrl.toLowerCase().startsWith('https://');
 
     if (_selectedMode == ConnectionMode.wifi) {
       final ip = _wifiIpController.text.trim();
@@ -194,58 +130,30 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
       mode: _selectedMode,
     );
 
-    bool sessionInvalidatedOnTarget = false;
-    final switchedServers =
-        previousUrl != null && previousUrl.isNotEmpty && previousUrl != targetUrl;
-    if (switchedServers && await TokenStorage.hasAccessToken()) {
-      try {
-        final freshUser = await AuthApiService.getMe().timeout(
-          isCloud ? const Duration(seconds: 30) : const Duration(seconds: 10),
-        );
-        await PreferenceStorage.saveUserCache(freshUser.toJson());
-      } on UnauthorizedException {
-        sessionInvalidatedOnTarget = true;
-        await TokenStorage.clearTokens();
-        await PreferenceStorage.clearUserCache();
-      } catch (_) {
-        // Target backend may be temporarily offline; preserve local session.
-      }
-    }
-
     if (mounted) {
       setState(() {
         _currentlyActiveUrl = targetUrl;
-        _urlController.text = targetUrl;
       });
-      if (!sessionInvalidatedOnTarget) {
-        Navigator.of(context).pop();
-      } else if (Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
-      }
+      Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Row(
             children: [
-              Icon(
-                sessionInvalidatedOnTarget
-                    ? Icons.info_outline_rounded
-                    : Icons.check_circle_rounded,
+              const Icon(
+                Icons.check_circle_rounded,
                 color: Colors.white,
                 size: 20,
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  sessionInvalidatedOnTarget
-                      ? 'Switched to ${_selectedMode.shortLabel}. Please sign in to continue on this server.'
-                      : 'Connected to ${_selectedMode.shortLabel}: $targetUrl',
+                  'Connected to ${_selectedMode.shortLabel}: $targetUrl',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
             ],
           ),
-          backgroundColor:
-              sessionInvalidatedOnTarget ? AppColors.warning : AppColors.success,
+          backgroundColor: AppColors.success,
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 4),
         ),
@@ -911,27 +819,6 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
                     ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.success,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  onPressed: _testingConnection ? null : _testAndApply,
-                  icon: const Icon(Icons.verified_rounded, size: 18),
-                  label: const Text(
-                    'Test & Apply',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
               ),
             ],
           ),

@@ -6,7 +6,6 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/file_type_registry.dart';
 import '../../../core/widgets/universal_operation_success_screen.dart';
 import '../services/document_conversion_engine.dart';
 import '../services/local_pdf_service.dart';
@@ -94,27 +93,12 @@ class _ZipToPdfScreenState extends State<ZipToPdfScreen> {
   Future<void> _pickFile() async {
     try {
       final res = await FilePicker.pickFiles(
-        type: FileType.any,
+        type: FileType.custom,
+        allowedExtensions: ['zip'],
       );
-      if (res.isNotEmpty) {
-        final pf = res.first;
-        final path = pf.path;
-        if (path == null || path.isEmpty) return;
-        final isZip = pf.name.toLowerCase().endsWith('.zip') ||
-            path.toLowerCase().endsWith('.zip') ||
-            pf.extension?.toLowerCase() == 'zip' ||
-            (await FileTypeRegistry.detectExtensionFromFile(File(path))) == 'zip';
-        if (!isZip) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Please select a valid .zip archive file.')),
-            );
-          }
-          return;
-        }
-        final f = File(path);
-        final displayName = pf.name.toLowerCase().endsWith('.zip') ? pf.name : '${pf.name}.zip';
-        await _loadFile(f, displayName);
+      if (res.isNotEmpty && res.first.path != null) {
+        final f = File(res.first.path!);
+        await _loadFile(f, res.first.name);
       }
     } catch (e) {
       if (mounted) {

@@ -700,24 +700,13 @@ class ExtractionFormatEngine {
         // Strategy 1: Native platform rasterization via Printing.raster (Android/iOS/Desktop)
         if (!isHeadlessTest) {
           try {
-            final effectiveDpi = totalPages > 15 ? min(dpi, 120) : dpi;
             await for (final raster in Printing.raster(
               bytes,
               pages: [i],
-              dpi: effectiveDpi.toDouble(),
+              dpi: dpi.toDouble(),
             )) {
-              try {
-                pageImg = img.Image.fromBytes(
-                  width: raster.width,
-                  height: raster.height,
-                  bytes: raster.pixels.buffer,
-                  numChannels: 4,
-                  order: img.ChannelOrder.rgba,
-                );
-              } catch (_) {
-                final pngBytes = await raster.toPng();
-                pageImg = img.decodeImage(pngBytes);
-              }
+              final pngBytes = await raster.toPng();
+              pageImg = img.decodeImage(pngBytes);
               break;
             }
           } catch (e) {
@@ -814,11 +803,11 @@ class ExtractionFormatEngine {
         // Y = 0.299 * R + 0.587 * G + 0.114 * B
         applyCieLuminanceGrayscale(pageImg);
 
-        // Encode converted page to JPEG (88% quality) for low memory footprint on Android
-        final grayJpgBytes = Uint8List.fromList(img.encodeJpg(pageImg, quality: 88));
+        // Encode converted page to PNG
+        final grayPngBytes = Uint8List.fromList(img.encodePng(pageImg));
 
         // Draw grayscale raster onto the destination page matching exact original dimensions
-        final bitmap = sf.PdfBitmap(grayJpgBytes);
+        final bitmap = sf.PdfBitmap(grayPngBytes);
         newPage.graphics.drawImage(
           bitmap,
           Rect.fromLTWH(0, 0, srcPage.size.width, srcPage.size.height),
@@ -830,7 +819,7 @@ class ExtractionFormatEngine {
 
       final baseName = outputTitle?.trim().isNotEmpty == true
           ? outputTitle!.trim()
-          : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(RegExp(r"\.pdf$", caseSensitive: false), "")}_grayscale';
+          : '${file.path.split(RegExp(r"[\\/]")).last.replaceAll(".pdf", "")}_grayscale';
 
       final vaultDir = await LocalPdfService.getLocalVaultDirectory();
       final outFile = File('${vaultDir.path}/$baseName.pdf');

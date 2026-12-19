@@ -31,26 +31,17 @@ export interface S3UploadOptions {
 export class S3Service {
   private static _client: S3Client | null = null;
 
-  private static isPlaceholder(val?: string): boolean {
-    if (!val) return true;
-    const upper = val.trim().toUpperCase();
-    return (
-      upper.length === 0 ||
-      upper.startsWith("AKIA_YOUR_") ||
-      upper.startsWith("YOUR_") ||
-      upper.includes("YOUR-S3-BUCKET") ||
-      upper.includes("YOUR-AWS-")
-    );
-  }
-
   /**
    * Checks if Amazon S3 is fully configured with required credentials and bucket.
    */
   public static isConfigured(): boolean {
-    return (
-      !this.isPlaceholder(env.AWS_S3_BUCKET) &&
-      !this.isPlaceholder(env.AWS_ACCESS_KEY_ID) &&
-      !this.isPlaceholder(env.AWS_SECRET_ACCESS_KEY)
+    return Boolean(
+      env.AWS_S3_BUCKET &&
+        env.AWS_S3_BUCKET.trim().length > 0 &&
+        env.AWS_ACCESS_KEY_ID &&
+        env.AWS_ACCESS_KEY_ID.trim().length > 0 &&
+        env.AWS_SECRET_ACCESS_KEY &&
+        env.AWS_SECRET_ACCESS_KEY.trim().length > 0
     );
   }
 
@@ -58,11 +49,11 @@ export class S3Service {
    * Determines whether S3 cloud storage should be active for document operations.
    */
   public static shouldUseS3(): boolean {
-    if (env.STORAGE_DRIVER === "local") {
+    if (env.STORAGE_DRIVER === "local" && !env.AWS_S3_BUCKET) {
       return false;
     }
     if (env.STORAGE_DRIVER === "s3") {
-      return this.isConfigured();
+      return true;
     }
     return this.isConfigured();
   }

@@ -228,12 +228,7 @@ class _PdfTranslatorScreenState extends State<PdfTranslatorScreen>
       final output = await _translationService.translateDocument(
         fileBytes: _fileBytes,
         fileName: _fileName ?? 'document.pdf',
-        documentId: (_selectedDocument != null &&
-                _selectedDocument!.syncStatus.name != 'localOnly' &&
-                !_selectedDocument!.id.startsWith('doc_') &&
-                !_selectedDocument!.id.startsWith('local_'))
-            ? _selectedDocument!.id
-            : null,
+        documentId: _selectedDocument?.id,
         targetLanguage: _targetLanguage,
         hybridMode: _hybridMode,
         translationMode: _selectedMode,

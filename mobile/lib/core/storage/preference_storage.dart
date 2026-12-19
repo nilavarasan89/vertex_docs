@@ -8,7 +8,6 @@ import '../config/api_config.dart';
 import '../constants/api_endpoints.dart';
 import '../constants/app_constants.dart';
 import '../network/dio_client.dart';
-import 'token_storage.dart';
 
 class PreferenceStorage {
   static SharedPreferences? _prefs;
@@ -29,19 +28,19 @@ class PreferenceStorage {
     final saved = prefs.getString(AppConstants.keyCustomBaseUrl);
     final savedMode = prefs.getString(AppConstants.keyConnectionMode);
 
-    // In release mode, strictly enforce HTTPS URL (respecting saved non-local URL or compile-time API_BASE_URL)
+    // In release mode, strictly enforce production HTTPS URL and forbid loopback/local URLs
     if (kReleaseMode) {
       if (saved != null && saved.trim().isNotEmpty) {
         final normalized = ApiConfig.normalizeUrl(saved);
         if (_isLocalUrl(normalized) || normalized.contains('api.vertexdocs.com')) {
-          return ApiConfig.baseUrl;
+          return ApiConfig.productionDefaultUrl;
         }
         return normalized;
       }
-      return ApiConfig.baseUrl;
+      return ApiConfig.productionDefaultUrl;
     }
 
-    // In debug mode, honor explicit user-saved configuration first so Test & Apply works even with API_BASE_URL set
+    // In debug mode:
     if (saved != null && saved.trim().isNotEmpty) {
       final normalized = ApiConfig.normalizeUrl(saved);
 
@@ -64,12 +63,9 @@ class PreferenceStorage {
         return ApiConfig.emulatorDefaultUrl;
       }
 
-      // If savedMode is explicitly 'production', respect the saved Render URL or default
+      // If savedMode is explicitly 'production', respect Render in debug
       if (savedMode == ConnectionMode.production.name) {
-        if (normalized.contains('onrender.com') || normalized.contains('vertexdocs.com')) {
-          return normalized;
-        }
-        return ApiConfig.defaultCloudUrl;
+        return ApiConfig.productionDefaultUrl;
       }
 
       // If saved URL is a local loopback (127.0.0.1 or localhost), keep it as USB port forwarding URL
@@ -77,13 +73,9 @@ class PreferenceStorage {
         return ApiConfig.usbDefaultUrl;
       }
 
-      // Respect saved Render URLs in debug mode when explicitly configured
-      if (normalized.contains('onrender.com')) {
-        return normalized;
-      }
-
-      // If saved URL is an older LAN IP without explicit non-USB mode, default to USB port forwarding
-      if (normalized.contains('192.168.1.5') ||
+      // If saved URL is the stale Render URL or older LAN IP without explicit non-USB mode, default to USB port forwarding
+      if (normalized.contains('onrender.com') ||
+          normalized.contains('192.168.1.5') ||
           normalized.contains('192.168.1.6')) {
         return ApiConfig.usbDefaultUrl;
       }
@@ -91,13 +83,8 @@ class PreferenceStorage {
       return normalized;
     }
 
-    // If no saved preference exists and a compile-time API_BASE_URL was provided, use it
-    if (ApiConfig.hasEnvOverride) {
-      return ApiConfig.baseUrl;
-    }
-
-    // Default for debug builds: Render staging URL (https://vertex-docs-mobile-app-development-51b6.onrender.com/api)
-    return ApiConfig.defaultDevelopmentUrl;
+    // Default for debug builds: USB ADB port forwarding (http://127.0.0.1:5000/api)
+    return ApiConfig.usbDefaultUrl;
   }
 
   static bool _isLocalUrl(String url) {
@@ -190,73 +177,6 @@ class PreferenceStorage {
   static Future<void> clearUserCache() async {
     final prefs = await _instance;
     await prefs.remove(AppConstants.keyUserCache);
-  }
-
-  static const String currentCloudAiPolicyVersion = '1.0.0';
-
-  static String _cloudAiConsentKey(String userId) =>
-      'cloud_ai_consent_${userId.trim()}';
-
-  /// Persists Cloud AI consent per authenticated user ID securely (FlutterSecureStorage)
-  /// with SharedPreferences mirror so it survives app restarts, token refreshes,
-  /// logout, and subsequent re-logins.
-  static Future<void> saveCloudAiConsentForUser(
-    String userId, {
-    required bool consented,
-    DateTime? consentedAt,
-    String policyVersion = currentCloudAiPolicyVersion,
-    bool pendingSync = false,
-  }) async {
-    if (userId.trim().isEmpty) return;
-    final encoded = jsonEncode({
-      'consented': consented,
-      'consentedAt': consentedAt?.toIso8601String(),
-      'policyVersion': policyVersion,
-      'pendingSync': pendingSync,
-    });
-    try {
-      await TokenStorage.saveCloudAiConsent(userId, encoded);
-    } catch (_) {
-      // Secure storage channel may be unavailable in widget/unit tests; SharedPreferences mirror handles fallback.
-    }
-    final prefs = await _instance;
-    await prefs.setString(_cloudAiConsentKey(userId), encoded);
-  }
-
-  /// Reads persisted per-user Cloud AI consent state from secure storage first,
-  /// falling back to SharedPreferences if needed.
-  static Future<({
-    bool consented,
-    DateTime? consentedAt,
-    String policyVersion,
-    bool pendingSync,
-  })?> getCloudAiConsentForUser(String userId) async {
-    if (userId.trim().isEmpty) return null;
-    String? raw;
-    try {
-      raw = await TokenStorage.getCloudAiConsent(userId);
-    } catch (_) {
-      raw = null;
-    }
-    if (raw == null || raw.isEmpty) {
-      final prefs = await _instance;
-      raw = prefs.getString(_cloudAiConsentKey(userId));
-    }
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      final map = jsonDecode(raw) as Map<String, dynamic>;
-      return (
-        consented: map['consented'] == true,
-        consentedAt: map['consentedAt'] != null
-            ? DateTime.tryParse(map['consentedAt'].toString())
-            : null,
-        policyVersion:
-            map['policyVersion']?.toString() ?? currentCloudAiPolicyVersion,
-        pendingSync: map['pendingSync'] == true,
-      );
-    } catch (_) {
-      return null;
-    }
   }
 
   // User ID scoped storage keys for strict multi-tenant isolation

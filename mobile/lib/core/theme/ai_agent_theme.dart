@@ -45,52 +45,6 @@ class AiAgentTheme {
   static const Color brightGreen = Color(0xFF00C853);
   static const Color lightGreen = Color(0xFFE9F8EE);
 
-  // Reference 14-Screen Redesign Tokens (Dark Forest Green & Clean White)
-  static const Color appBarGreenLight = Color(0xFF0A5C36);
-  static const Color appBarGreenDark = Color(0xFF072E1B);
-  static const Color actionGreen = Color(0xFF0E8A44);
-  static const Color userBubbleLight = Color(0xFFDCF4E3);
-  static const Color userBubbleBorderLight = Color(0xFFBCE8C9);
-  static const Color userBubbleDark = Color(0xFF0D4A29);
-  static const Color userBubbleBorderDark = Color(0xFF197A46);
-  static const Color chipBgLight = Color(0xFFF0F9F3);
-  static const Color chipBgDark = Color(0xFF102A1E);
-
-  static const LinearGradient dashboardHeaderGradient = LinearGradient(
-    colors: [Color(0xFF074E2C), Color(0xFF0E7C43)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
-
-  static Color appBarGreen(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? appBarGreenDark
-          : appBarGreenLight;
-
-  static Color primaryActionGreen(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark
-          ? primaryGreenDark
-          : actionGreen;
-
-  static TextStyle cleanText(
-    BuildContext context, {
-    double fontSize = 14,
-    FontWeight fontWeight = FontWeight.w400,
-    Color? color,
-    double? height,
-    double? letterSpacing,
-  }) {
-    return TextStyle(
-      fontFamily: 'NotoSans',
-      fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
-      fontSize: fontSize,
-      fontWeight: fontWeight,
-      color: color ?? primaryText(context),
-      height: height,
-      letterSpacing: letterSpacing,
-    );
-  }
-
   // Gradients
   static const LinearGradient heroGradient = LinearGradient(
     colors: [Color(0xFF003B20), Color(0xFF00C853)],

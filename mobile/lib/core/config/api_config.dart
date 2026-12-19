@@ -69,9 +69,6 @@ class ApiConfig {
     defaultValue: '',
   );
 
-  /// Returns true if a compile-time API_BASE_URL override was provided
-  static bool get hasEnvOverride => _envBaseUrl.trim().isNotEmpty;
-
   /// Compile-time Google Web OAuth Client ID override (passed via --dart-define=GOOGLE_WEB_CLIENT_ID=...)
   static const String googleWebClientId = String.fromEnvironment(
     'GOOGLE_WEB_CLIENT_ID',
@@ -88,30 +85,11 @@ class ApiConfig {
   static const String wifiDefaultHostIp = '192.168.1.6';
   static const String wifiDefaultUrl = 'http://192.168.1.6:5000/api';
   static const String emulatorDefaultUrl = 'http://10.0.2.2:5000/api';
-  static const String stagingDefaultUrl =
-      'https://vertex-docs-mobile-app-development-51b6.onrender.com/api';
   static const String productionDefaultUrl =
     'https://vertex-backend-wpyc.onrender.com/api';
 
-  static const String defaultDevelopmentUrl = stagingDefaultUrl;
+  static const String defaultDevelopmentUrl = usbDefaultUrl;
   static const String defaultProductionUrl = productionDefaultUrl;
-
-  /// Returns the default Render Cloud URL for the current build mode.
-  static String get defaultCloudUrl =>
-      kReleaseMode ? productionDefaultUrl : stagingDefaultUrl;
-
-  /// Validates that [input] resolves to a well-formed HTTP/HTTPS backend URL.
-  static bool isValidUrl(String input) {
-    final trimmed = input.trim();
-    if (trimmed.isEmpty || RegExp(r'\s').hasMatch(trimmed)) return false;
-    final normalized = normalizeUrl(trimmed);
-    final uri = Uri.tryParse(normalized);
-    if (uri == null) return false;
-    if (uri.scheme != 'http' && uri.scheme != 'https') return false;
-    if (uri.host.isEmpty) return false;
-    if (uri.host != 'localhost' && !uri.host.contains('.')) return false;
-    return true;
-  }
 
   /// Returns true if app is running in release mode
   static bool get isReleaseMode => kReleaseMode;
@@ -140,11 +118,7 @@ class ApiConfig {
     if (trimmed.isEmpty) return defaultDevelopmentUrl;
 
     if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      final lower = trimmed.toLowerCase();
-      final forceHttps = kReleaseMode ||
-          lower.contains('onrender.com') ||
-          lower.contains('vertexdocs.com');
-      trimmed = forceHttps ? 'https://$trimmed' : 'http://$trimmed';
+      trimmed = kReleaseMode ? 'https://$trimmed' : 'http://$trimmed';
     }
 
     while (trimmed.endsWith('/')) {

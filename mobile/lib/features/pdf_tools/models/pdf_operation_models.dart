@@ -4,58 +4,33 @@ import 'package:flutter/material.dart';
 /// Supported vector shape types for Add Shapes PDF tool.
 enum ShapeType {
   rectangle,
-  square,
   circle,
-  oval,
   line,
-  arrow,
-  triangle,
-  polygon,
-  freehand;
+  arrow;
 
   String get label {
     switch (this) {
       case ShapeType.rectangle:
         return 'Rectangle';
-      case ShapeType.square:
-        return 'Square';
       case ShapeType.circle:
         return 'Circle';
-      case ShapeType.oval:
-        return 'Oval';
       case ShapeType.line:
         return 'Straight Line';
       case ShapeType.arrow:
         return 'Arrow';
-      case ShapeType.triangle:
-        return 'Triangle';
-      case ShapeType.polygon:
-        return 'Polygon';
-      case ShapeType.freehand:
-        return 'Freehand';
     }
   }
 
   IconData get icon {
     switch (this) {
       case ShapeType.rectangle:
-        return Icons.crop_landscape_rounded;
-      case ShapeType.square:
         return Icons.crop_square_rounded;
       case ShapeType.circle:
         return Icons.circle_outlined;
-      case ShapeType.oval:
-        return Icons.panorama_fish_eye_rounded;
       case ShapeType.line:
         return Icons.horizontal_rule_rounded;
       case ShapeType.arrow:
         return Icons.arrow_right_alt_rounded;
-      case ShapeType.triangle:
-        return Icons.change_history_rounded;
-      case ShapeType.polygon:
-        return Icons.hexagon_outlined;
-      case ShapeType.freehand:
-        return Icons.gesture_rounded;
     }
   }
 }
@@ -88,14 +63,10 @@ class PdfShapeOverlayModel {
   final double width; // PDF points
   final double height; // PDF points
   final Color strokeColor;
-  final Color? fillColor;
   final double strokeWidth;
   final ShapeFillMode fillMode;
-  final double opacity; // 0.1 to 1.0
-  final double rotation; // Degrees
   final bool applyToAllPages;
   final List<int>? targetPages;
-  final List<Offset>? freehandPoints;
 
   const PdfShapeOverlayModel({
     required this.id,
@@ -105,15 +76,11 @@ class PdfShapeOverlayModel {
     required this.y,
     required this.width,
     required this.height,
-    this.strokeColor = const Color(0xFF0E8A44),
-    this.fillColor,
+    this.strokeColor = const Color(0xFF2563EB), // Default Blue
     this.strokeWidth = 2.0,
     this.fillMode = ShapeFillMode.transparent,
-    this.opacity = 1.0,
-    this.rotation = 0.0,
     this.applyToAllPages = false,
     this.targetPages,
-    this.freehandPoints,
   });
 
   PdfShapeOverlayModel copyWith({
@@ -125,11 +92,8 @@ class PdfShapeOverlayModel {
     double? width,
     double? height,
     Color? strokeColor,
-    Color? fillColor,
     double? strokeWidth,
     ShapeFillMode? fillMode,
-    double? opacity,
-    double? rotation,
     bool? applyToAllPages,
     List<int>? targetPages,
   }) {
@@ -142,11 +106,8 @@ class PdfShapeOverlayModel {
       width: width ?? this.width,
       height: height ?? this.height,
       strokeColor: strokeColor ?? this.strokeColor,
-      fillColor: fillColor ?? this.fillColor,
       strokeWidth: strokeWidth ?? this.strokeWidth,
       fillMode: fillMode ?? this.fillMode,
-      opacity: opacity ?? this.opacity,
-      rotation: rotation ?? this.rotation,
       applyToAllPages: applyToAllPages ?? this.applyToAllPages,
       targetPages: targetPages ?? this.targetPages,
     );

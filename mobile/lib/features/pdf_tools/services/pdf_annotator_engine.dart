@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'dart:math';
-import 'dart:ui' show Offset, Rect;
+import 'dart:ui' show Offset;
 
 import 'package:flutter/foundation.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
@@ -134,14 +134,6 @@ class PdfAnnotatorEngine {
         markup.textMarkupAnnotationType = sf.PdfTextMarkupAnnotationType.highlight;
         if (item.author != null) markup.author = item.author!;
         page.annotations.add(markup);
-        // Ensure visible rendering in Android PdfRenderer / Printing.raster
-        final hState = page.graphics.save();
-        page.graphics.setTransparency(0.32);
-        page.graphics.drawRectangle(
-          brush: sf.PdfSolidBrush(pdfColor),
-          bounds: item.rect,
-        );
-        page.graphics.restore(hState);
         break;
 
       case PdfAnnotationType.underline:
@@ -153,11 +145,6 @@ class PdfAnnotatorEngine {
         markup.textMarkupAnnotationType = sf.PdfTextMarkupAnnotationType.underline;
         if (item.author != null) markup.author = item.author!;
         page.annotations.add(markup);
-        page.graphics.drawLine(
-          sf.PdfPen(pdfColor, width: max(1.5, item.strokeWidth * 0.6)),
-          Offset(item.rect.left, item.rect.bottom),
-          Offset(item.rect.right, item.rect.bottom),
-        );
         break;
 
       case PdfAnnotationType.strikeOut:
@@ -169,12 +156,6 @@ class PdfAnnotatorEngine {
         markup.textMarkupAnnotationType = sf.PdfTextMarkupAnnotationType.strikethrough;
         if (item.author != null) markup.author = item.author!;
         page.annotations.add(markup);
-        final midY = item.rect.top + item.rect.height / 2;
-        page.graphics.drawLine(
-          sf.PdfPen(pdfColor, width: max(1.5, item.strokeWidth * 0.6)),
-          Offset(item.rect.left, midY),
-          Offset(item.rect.right, midY),
-        );
         break;
 
       case PdfAnnotationType.rectangle:
@@ -186,10 +167,6 @@ class PdfAnnotatorEngine {
         rectAnn.border.width = item.strokeWidth.clamp(1.0, 10.0);
         if (item.author != null) rectAnn.author = item.author!;
         page.annotations.add(rectAnn);
-        page.graphics.drawRectangle(
-          pen: sf.PdfPen(pdfColor, width: item.strokeWidth.clamp(1.0, 10.0)),
-          bounds: item.rect,
-        );
         break;
 
       case PdfAnnotationType.circle:
@@ -201,46 +178,37 @@ class PdfAnnotatorEngine {
         ellipseAnn.border.width = item.strokeWidth.clamp(1.0, 10.0);
         if (item.author != null) ellipseAnn.author = item.author!;
         page.annotations.add(ellipseAnn);
-        page.graphics.drawEllipse(
-          item.rect,
-          pen: sf.PdfPen(pdfColor, width: item.strokeWidth.clamp(1.0, 10.0)),
-        );
         break;
 
       case PdfAnnotationType.line:
       case PdfAnnotationType.arrow:
-        final p1 = item.points.length >= 2
-            ? item.points.first
-            : Offset(item.rect.left, item.rect.top);
-        final p2 = item.points.length >= 2
-            ? item.points.last
-            : Offset(item.rect.right, item.rect.bottom);
-        final lineAnn = sf.PdfLineAnnotation(
-          [p1.dx.toInt(), p1.dy.toInt(), p2.dx.toInt(), p2.dy.toInt()],
-          item.text ?? (item.type == PdfAnnotationType.arrow ? 'Arrow' : 'Line'),
-        );
-        lineAnn.color = pdfColor;
-        lineAnn.border.width = item.strokeWidth.clamp(1.0, 10.0);
-        if (item.type == PdfAnnotationType.arrow) {
-          lineAnn.lineIntent = sf.PdfLineIntent.lineArrow;
-        }
-        if (item.author != null) lineAnn.author = item.author!;
-        page.annotations.add(lineAnn);
-        final pen = sf.PdfPen(pdfColor, width: item.strokeWidth.clamp(1.0, 10.0));
-        page.graphics.drawLine(pen, p1, p2);
-        if (item.type == PdfAnnotationType.arrow) {
-          final angle = atan2(p2.dy - p1.dy, p2.dx - p1.dx);
-          const headLen = 10.0;
-          final a1 = Offset(
-            p2.dx - headLen * cos(angle - pi / 6),
-            p2.dy - headLen * sin(angle - pi / 6),
+        if (item.points.length >= 2) {
+          final p1 = item.points.first;
+          final p2 = item.points.last;
+          final lineAnn = sf.PdfLineAnnotation(
+            [p1.dx.toInt(), p1.dy.toInt(), p2.dx.toInt(), p2.dy.toInt()],
+            item.text ?? (item.type == PdfAnnotationType.arrow ? 'Arrow' : 'Line'),
           );
-          final a2 = Offset(
-            p2.dx - headLen * cos(angle + pi / 6),
-            p2.dy - headLen * sin(angle + pi / 6),
+          lineAnn.color = pdfColor;
+          lineAnn.border.width = item.strokeWidth.clamp(1.0, 10.0);
+          if (item.type == PdfAnnotationType.arrow) {
+            lineAnn.lineIntent = sf.PdfLineIntent.lineArrow;
+          }
+          if (item.author != null) lineAnn.author = item.author!;
+          page.annotations.add(lineAnn);
+        } else {
+          // Fallback to rect diagonal if points not specified
+          final lineAnn = sf.PdfLineAnnotation(
+            [
+              item.rect.left.toInt(),
+              item.rect.top.toInt(),
+              item.rect.right.toInt(),
+              item.rect.bottom.toInt()
+            ],
+            item.text ?? 'Line',
           );
-          page.graphics.drawLine(pen, p2, a1);
-          page.graphics.drawLine(pen, p2, a2);
+          lineAnn.color = pdfColor;
+          page.annotations.add(lineAnn);
         }
         break;
 
@@ -251,27 +219,6 @@ class PdfAnnotatorEngine {
         );
         if (item.author != null) popup.author = item.author!;
         page.annotations.add(popup);
-        page.graphics.drawRectangle(
-          brush: sf.PdfSolidBrush(sf.PdfColor(254, 240, 138)),
-          pen: sf.PdfPen(pdfColor, width: 1.2),
-          bounds: item.rect,
-        );
-        break;
-
-      case PdfAnnotationType.textBox:
-        final noteText = (item.text ?? 'Text').trim();
-        final textPopup = sf.PdfPopupAnnotation(
-          item.rect,
-          noteText,
-        );
-        if (item.author != null) textPopup.author = item.author!;
-        page.annotations.add(textPopup);
-        page.graphics.drawString(
-          noteText,
-          sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 11, style: sf.PdfFontStyle.bold),
-          brush: sf.PdfSolidBrush(pdfColor),
-          bounds: Rect.fromLTWH(item.rect.left, item.rect.top, max(140.0, item.rect.width), max(24.0, item.rect.height)),
-        );
         break;
 
       case PdfAnnotationType.pen:

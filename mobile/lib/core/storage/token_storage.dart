@@ -35,20 +35,4 @@ class TokenStorage {
     final token = await getAccessToken();
     return token != null && token.isNotEmpty;
   }
-
-  static String _cloudAiConsentKey(String userId) =>
-      'cloud_ai_consent_${userId.trim()}';
-
-  /// Persists serialized per-user Cloud AI consent in FlutterSecureStorage.
-  /// Survives logout (clearTokens only removes access/refresh tokens) and app restarts.
-  static Future<void> saveCloudAiConsent(String userId, String encodedJson) async {
-    if (userId.trim().isEmpty) return;
-    await _storage.write(key: _cloudAiConsentKey(userId), value: encodedJson);
-  }
-
-  /// Reads serialized per-user Cloud AI consent from FlutterSecureStorage.
-  static Future<String?> getCloudAiConsent(String userId) async {
-    if (userId.trim().isEmpty) return null;
-    return await _storage.read(key: _cloudAiConsentKey(userId));
-  }
 }

@@ -101,13 +101,6 @@ class OcrLanguage {
     script: 'malayalam',
   );
 
-  static const OcrLanguage kannada = OcrLanguage(
-    code: 'kan',
-    name: 'Kannada',
-    nativeName: 'ಕನ್ನಡ',
-    script: 'kannada',
-  );
-
   static const OcrLanguage spanish = OcrLanguage(
     code: 'spa',
     name: 'Spanish',
@@ -129,41 +122,12 @@ class OcrLanguage {
     script: 'latin',
   );
 
-  /// Google ML Kit's on-device text recognition only ships models for Latin,
-  /// Devanagari, Chinese, Japanese and Korean scripts. Tamil, Telugu,
-  /// Malayalam and Kannada have no ML Kit model, so scanned pages in those
-  /// scripts have to fall back to the Latin recognizer (which still reads any
-  /// embedded Latin text) while digital text is extracted directly.
-  bool get hasOnDeviceModel =>
-      script == 'latin' ||
-      script == 'devanagari' ||
-      script == 'chinese' ||
-      script == 'japanese' ||
-      script == 'korean';
-
-  /// Adaptive name for the ML Kit script used when no dedicated model exists.
-  String get mlKitScript {
-    switch (script) {
-      case 'devanagari':
-        return 'devanagiri';
-      case 'chinese':
-        return 'chinese';
-      case 'japanese':
-        return 'japanese';
-      case 'korean':
-        return 'korean';
-      default:
-        return 'latin';
-    }
-  }
-
   static const List<OcrLanguage> allSupported = [
     english,
     tamil,
     hindi,
     telugu,
     malayalam,
-    kannada,
     spanish,
     french,
     german,

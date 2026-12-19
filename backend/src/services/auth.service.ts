@@ -49,39 +49,14 @@ export class AuthService {
   public static async register(input: RegisterInput): Promise<RegisterResponse> {
     const isProduction = (env.NODE_ENV || "development").toLowerCase() === "production";
     const isLegalApproved = Boolean(env.LEGAL_DOCUMENTS_APPROVED);
-    const isStagingRegistrationEnabled = Boolean(env.ALLOW_STAGING_REGISTRATION);
 
     // Hard gate: Do not permit public production registration with unapproved draft legal documents
-    // unless explicitly enabled for authorized staging testing via ALLOW_STAGING_REGISTRATION=true.
-    if (isProduction && !isLegalApproved && !isStagingRegistrationEnabled) {
+    if (isProduction && !isLegalApproved) {
       throw new AppError(
         503,
         "ServiceUnavailable",
-        "Public account registration is temporarily paused pending formal legal document publication. Internal testers must use an authorized staging account or contact the team lead."
+        "Public account registration is temporarily paused pending formal legal document publication."
       );
-    }
-
-    // Optional staging allowlist: if STAGING_ALLOWED_EMAILS is configured while legal docs are draft,
-    // restrict registration to approved tester emails or @domains.
-    const allowlistRaw = (env.STAGING_ALLOWED_EMAILS || "").trim();
-    if (!isLegalApproved && isStagingRegistrationEnabled && allowlistRaw.length > 0) {
-      const normalizedEmail = input.email.trim().toLowerCase();
-      const allowedEntries = allowlistRaw
-        .split(",")
-        .map((entry) => entry.trim().toLowerCase())
-        .filter((entry) => entry.length > 0);
-      const isAllowed = allowedEntries.some((entry) =>
-        entry.startsWith("@")
-          ? normalizedEmail.endsWith(entry)
-          : normalizedEmail === entry
-      );
-      if (!isAllowed) {
-        throw new AppError(
-          403,
-          "Forbidden",
-          "Staging registration is restricted to approved tester emails. Please contact your team lead for access."
-        );
-      }
     }
 
     const existing = await prisma.user.findUnique({

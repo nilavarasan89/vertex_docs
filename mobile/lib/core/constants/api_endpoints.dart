@@ -104,8 +104,6 @@ class ApiEndpoints {
   // Smart Feature Recommendation Assistant & Agent (Phase 1 & Phase 2)
   static const String assistantChat = '/assistant/chat';
   static const String assistantUsage = '/assistant/usage';
-  static const String assistantUsageRelease = '/assistant/usage/release';
-  static const String assistantStatus = '/assistant/status';
   static const String assistantFeatures = '/assistant/features';
   static const String assistantConversations = '/assistant/conversations';
   static String assistantConversation(String id) => '/assistant/conversations/$id';

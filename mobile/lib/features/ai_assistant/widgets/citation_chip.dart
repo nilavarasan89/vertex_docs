@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../../core/theme/ai_agent_theme.dart';
 import '../models/page_citation_model.dart';
 
 class CitationChip extends StatelessWidget {
@@ -45,10 +44,10 @@ class CitationChip extends StatelessWidget {
                       vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: AiAgentTheme.chipBgLight,
+                      color: AppColors.royalBlueSoft,
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
-                        color: AiAgentTheme.actionGreen.withValues(alpha: 0.25),
+                        color: AppColors.accentViolet.withValues(alpha: 0.2),
                       ),
                     ),
                     child: Row(
@@ -57,7 +56,7 @@ class CitationChip extends StatelessWidget {
                         const Icon(
                           Icons.bookmark_rounded,
                           size: 14,
-                          color: AiAgentTheme.actionGreen,
+                          color: AppColors.accentViolet,
                         ),
                         const SizedBox(width: 4),
                         Text(
@@ -65,7 +64,7 @@ class CitationChip extends StatelessWidget {
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
-                            color: AiAgentTheme.actionGreen,
+                            color: AppColors.accentViolet,
                           ),
                         ),
                       ],
@@ -128,10 +127,10 @@ class CitationChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
-          color: AiAgentTheme.chipBgLight,
+          color: AppColors.royalBlueSoft,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: AiAgentTheme.actionGreen.withValues(alpha: 0.3),
+            color: AppColors.accentViolet.withValues(alpha: 0.3),
           ),
         ),
         child: Row(
@@ -140,7 +139,7 @@ class CitationChip extends StatelessWidget {
             const Icon(
               Icons.menu_book_rounded,
               size: 12,
-              color: AiAgentTheme.actionGreen,
+              color: AppColors.accentViolet,
             ),
             const SizedBox(width: 4),
             Text(
@@ -148,7 +147,7 @@ class CitationChip extends StatelessWidget {
               style: const TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
-                color: AiAgentTheme.actionGreen,
+                color: AppColors.accentViolet,
               ),
             ),
           ],

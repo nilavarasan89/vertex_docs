@@ -1,6 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -11,11 +13,6 @@ import '../models/ai_message_model.dart';
 import '../providers/ai_assistant_provider.dart';
 import '../services/text_to_speech_service.dart';
 import 'citation_chip.dart';
-import 'completed_file_result_card.dart';
-import 'compress_prompt_card.dart';
-import 'split_prompt_card.dart';
-import 'tool_config_prompt_card.dart';
-import 'translate_prompt_card.dart';
 
 class ChatBubble extends StatelessWidget {
   final AiMessageModel message;
@@ -81,103 +78,15 @@ class ChatBubble extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  if (message.attachedFiles != null &&
-                      message.attachedFiles!.isNotEmpty) ...[
-                    ...message.attachedFiles!.map((file) {
-                      final fName = file['title']?.toString() ?? 'Document';
-                      final fSize = (file['sizeBytes'] as num?)?.toInt();
-                      final isPdf = fName.toLowerCase().endsWith('.pdf');
-                      final ext = fName.contains('.')
-                          ? fName.split('.').last.toUpperCase()
-                          : 'FILE';
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF0B1E13)
-                              : Colors.white,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isDark
-                                ? const Color(0xFF1E3D2B)
-                                : const Color(0xFFE2E8F0),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(6),
-                              decoration: BoxDecoration(
-                                color: isPdf
-                                    ? const Color(0xFFDC2626)
-                                    : AiAgentTheme.actionGreen,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Icon(
-                                isPdf
-                                    ? Icons.picture_as_pdf_rounded
-                                    : Icons.description_rounded,
-                                size: 16,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    fName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: isDark
-                                          ? Colors.white
-                                          : const Color(0xFF14231A),
-                                    ),
-                                  ),
-                                  Text(
-                                    fSize != null && fSize > 0
-                                        ? '${_formatBytes(fSize)} • $ext'
-                                        : ext,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: isDark
-                                          ? const Color(0xFF9EABA2)
-                                          : const Color(0xFF64748B),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
-                  ],
-                  if (message.content.isNotEmpty)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        message.content,
-                        style: TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
-                          fontSize: 14,
-                          height: 1.35,
-                          color: textColor,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
+                  Text(
+                    message.content,
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.35,
+                      color: textColor,
+                      fontWeight: FontWeight.w500,
                     ),
+                  ),
                   const SizedBox(height: 3),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -285,15 +194,42 @@ class ChatBubble extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        isQuotaNotice ? 'Usage Quota Reached' : 'VertexAI',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: isQuotaNotice
-                              ? const Color(0xFFB45309)
-                              : AiAgentTheme.primaryActionGreen(context),
-                        ),
+                      Row(
+                        children: [
+                          Text(
+                            isQuotaNotice
+                                ? 'Usage Quota Reached'
+                                : 'Vertex Docs AI',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: isQuotaNotice
+                                  ? const Color(0xFFB45309)
+                                  : (isDark ? AiAgentTheme.neonGreen : AiAgentTheme.primaryGreen),
+                            ),
+                          ),
+                          if (message.modelName != null && !isQuotaNotice) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                              decoration: BoxDecoration(
+                                color: isDark ? const Color(0xFF1E2E24) : const Color(0xFFE9F8EE),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color: AiAgentTheme.primaryGreen.withValues(alpha: 0.3),
+                                ),
+                              ),
+                              child: Text(
+                                message.modelName!,
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: isDark ? AiAgentTheme.neonGreen : AiAgentTheme.primaryGreen,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                       Text(
                         DateFormatter.formatTime(message.createdAt),
@@ -305,7 +241,7 @@ class ChatBubble extends StatelessWidget {
                     ],
                   ),
 
-                  // Thinking Process (Reasoning)
+                  // Thinking Process (Qwen3 / Reasoning)
                   if (message.thinking != null && message.thinking!.trim().isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Theme(
@@ -363,76 +299,14 @@ class ChatBubble extends StatelessWidget {
 
                   const SizedBox(height: 6),
                   if (message.content.isNotEmpty)
-                    MarkdownBody(
-                      data: message.content,
-                      selectable: true,
-                      styleSheet: MarkdownStyleSheet(
-                        p: TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
-                          fontSize: 14.5,
-                          height: 1.45,
-                          color: isQuotaNotice
-                              ? const Color(0xFF78350F)
-                              : (isDark ? Colors.white : AiAgentTheme.black),
-                        ),
-                        h1: TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: isDark ? Colors.white : AiAgentTheme.deepGreen,
-                        ),
-                        h2: TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          color: isDark ? Colors.white : AiAgentTheme.deepGreen,
-                        ),
-                        h3: TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontFamilyFallback: const ['NotoSansTamil', 'sans-serif'],
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: isDark ? Colors.white : AiAgentTheme.black,
-                        ),
-                        listBullet: TextStyle(
-                          color: AiAgentTheme.primaryActionGreen(context),
-                          fontWeight: FontWeight.w700,
-                        ),
-                        code: TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 12.5,
-                          backgroundColor: isDark
-                              ? const Color(0xFF1A2A20)
-                              : const Color(0xFFF1F5F2),
-                          color: isDark ? const Color(0xFF86EFAC) : AiAgentTheme.deepGreen,
-                        ),
-                        codeblockDecoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF101F16)
-                              : const Color(0xFFF4F7F5),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: AiAgentTheme.border(context),
-                          ),
-                        ),
-                        tableBorder: TableBorder.all(
-                          color: AiAgentTheme.border(context),
-                          width: 1,
-                        ),
-                        tableHead: TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13,
-                          color: isDark ? Colors.white : AiAgentTheme.deepGreen,
-                        ),
-                        tableBody: TextStyle(
-                          fontFamily: 'NotoSans',
-                          fontSize: 13,
-                          color: isDark ? Colors.white : AiAgentTheme.black,
-                        ),
+                    Text(
+                      message.content,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        height: 1.45,
+                        color: isQuotaNotice
+                            ? const Color(0xFF78350F)
+                            : (isDark ? Colors.white : AiAgentTheme.black),
                       ),
                     ),
 
@@ -606,7 +480,7 @@ class ChatBubble extends StatelessWidget {
                       style: ElevatedButton.styleFrom(
                         backgroundColor:
                             message.navigationRoute == '/subscription/upgrade'
-                            ? AiAgentTheme.actionGreen
+                            ? const Color(0xFF6C35E8)
                             : AiAgentTheme.primaryGreen,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10),
@@ -620,174 +494,94 @@ class ChatBubble extends StatelessWidget {
                     ),
                   ],
 
-                  // Live Tool Execution Card (Multi-Stage Live Progress — hidden once COMPLETED or FAILED)
-                  if (message.status == 'PROCESSING' &&
-                      message.convertedFilePath == null) ...[
+                  // Live Tool Execution Card (Multi-Stage Live Progress)
+                  if (message.executionStage != null || message.status == 'PROCESSING') ...[
                     const SizedBox(height: 10),
-                    _buildProcessingCard(context, isDark: isDark),
-                  ],
-
-                  // Tool Failure Card with Retry Button
-                  if (message.status == 'FAILED' &&
-                      message.convertedFilePath == null) ...[
-                    const SizedBox(height: 10),
-                    _buildFailureCard(context, isDark: isDark),
-                  ],
-
-                  // Interactive Compress PDF Prompt Card
-                  if (message.status == 'AWAITING_COMPRESS_PARAMS' &&
-                      message.toolCall != null) ...[
-                    const SizedBox(height: 10),
-                    CompressPromptCard(
-                      key: ValueKey('compress_${message.id}'),
-                      fileName: message.toolCall!['fileName']?.toString() ?? 'Document.pdf',
-                      originalSizeBytes:
-                          (message.toolCall!['originalSizeBytes'] as num?)?.toInt() ?? 0,
-                      initialTargetBytes:
-                          (message.toolCall!['prefillTargetSizeBytes'] as num?)?.toInt(),
-                      isProcessing: message.status == 'PROCESSING',
-                      onCompress: (preset, targetBytes) {
-                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
-                        final opId = message.toolCall!['operationId']?.toString();
-                        context.read<AiAssistantProvider>().startCompressionFromCard(
-                              messageId: message.id,
-                              filePath: path,
-                              preset: preset,
-                              targetSizeBytes: targetBytes,
-                              operationId: opId,
-                            );
-                      },
-                      onCancel: () {
-                        context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
-                      },
-                    ),
-                  ],
-
-                  // Target-Size Unachievable Confirmation Card
-                  if (message.status == 'AWAITING_COMPRESS_CONFIRMATION' &&
-                      message.toolCall != null) ...[
-                    const SizedBox(height: 10),
-                    _buildCompressConfirmationCard(context, isDark: isDark),
-                  ],
-
-                  // Interactive Split PDF Prompt Card
-                  if (message.status == 'AWAITING_SPLIT_PARAMS' &&
-                      message.toolCall != null) ...[
-                    const SizedBox(height: 10),
-                    SplitPromptCard(
-                      key: ValueKey('split_${message.id}'),
-                      filePath: message.toolCall!['inputFilePath']?.toString() ?? '',
-                      fileName: message.toolCall!['fileName']?.toString() ?? 'Document.pdf',
-                      initialRange: message.toolCall!['prefillRange']?.toString(),
-                      isProcessing: message.status == 'PROCESSING',
-                      onSplit: (splitMode, rangeString, selectedPages) {
-                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
-                        final opId = message.toolCall!['operationId']?.toString();
-                        context.read<AiAssistantProvider>().startSplitFromCard(
-                              messageId: message.id,
-                              filePath: path,
-                              splitMode: splitMode,
-                              rangeString: rangeString,
-                              selectedPages: selectedPages,
-                              operationId: opId,
-                            );
-                      },
-                      onCancel: () {
-                        context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
-                      },
-                    ),
-                  ],
-
-                  // Interactive Translate PDF Configuration & Confirmation Card
-                  if (message.status == 'AWAITING_TRANSLATE_PARAMS' &&
-                      message.toolCall != null) ...[
-                    const SizedBox(height: 10),
-                    TranslatePromptCard(
-                      key: ValueKey(message.toolCall!['operationId']?.toString() ?? message.id),
-                      fileName: message.toolCall!['fileName']?.toString() ?? 'Document.pdf',
-                      filePath: message.toolCall!['inputFilePath']?.toString(),
-                      initialTargetLanguage: message.toolCall!['prefillTargetLanguage']?.toString(),
-                      initialPageRange: message.toolCall!['prefillPageRange']?.toString(),
-                      initialExportFormat: message.toolCall!['prefillExportFormat']?.toString(),
-                      onTranslateConfigured: (langCode, langName, transMode, pageRange, exportFmt) {
-                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
-                        final opId = message.toolCall!['operationId']?.toString();
-                        context.read<AiAssistantProvider>().startTranslationFromCard(
-                              messageId: message.id,
-                              filePath: path,
-                              targetLanguageCode: langCode,
-                              languageName: langName,
-                              translationMode: transMode,
-                              pageRange: pageRange,
-                              exportFormat: exportFmt,
-                              operationId: opId,
-                            );
-                      },
-                      onCancel: () {
-                        context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
-                      },
-                    ),
-                  ],
-
-                  // Interactive Tool Configuration & Confirmation Card
-                  if (message.status == 'AWAITING_TOOL_PARAMS' &&
-                      message.toolCall != null) ...[
-                    const SizedBox(height: 10),
-                    ToolConfigPromptCard(
-                      key: ValueKey(message.toolCall!['operationId']?.toString() ?? message.id),
-                      toolId: message.toolCall!['toolId']?.toString() ?? '',
-                      toolName: message.toolCall!['toolName']?.toString() ?? 'Tool',
-                      filePath: message.toolCall!['inputFilePath']?.toString() ?? '',
-                      fileName: message.toolCall!['fileName']?.toString() ?? 'Document.pdf',
-                      filePaths: (message.toolCall!['inputFilePaths'] as List?)
-                              ?.map((e) => e.toString())
-                              .toList() ??
-                          const [],
-                      originalSizeBytes: (message.toolCall!['originalSizeBytes'] as num?)?.toInt() ?? 0,
-                      prefillParams: message.toolCall!['prefillParams'] is Map
-                          ? Map<String, dynamic>.from(message.toolCall!['prefillParams'] as Map)
-                          : const {},
-                      isProcessing: message.status == 'PROCESSING',
-                      onConfirm: (params, orderedPaths) {
-                        final path = orderedPaths.isNotEmpty
-                            ? orderedPaths.first
-                            : (message.toolCall!['inputFilePath']?.toString() ?? '');
-                        final opId = message.toolCall!['operationId']?.toString();
-                        context.read<AiAssistantProvider>().submitToolConfiguration(
-                              messageId: message.id,
-                              filePath: path,
-                              toolId: message.toolCall!['toolId']?.toString() ?? '',
-                              toolName: message.toolCall!['toolName']?.toString() ?? 'Tool',
-                              params: params,
-                              filePaths: orderedPaths,
-                              operationId: opId,
-                            );
-                      },
-                      onCancel: () {
-                        context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
-                      },
-                      onSwitchTool: (targetToolId) {
-                        final path = message.toolCall!['inputFilePath']?.toString() ?? '';
-                        context.read<AiAssistantProvider>().switchPendingTool(
-                              message,
-                              targetToolId,
-                              path,
-                            );
-                      },
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF09120D) : const Color(0xFFF7FAF8),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: AiAgentTheme.primaryGreen.withValues(alpha: 0.4),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: AiAgentTheme.primaryGreen.withValues(alpha: 0.08),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  color: isDark ? const Color(0xFF14231A) : const Color(0xFFE9F8EE),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Icon(
+                                  Icons.transform_rounded,
+                                  color: AiAgentTheme.primaryGreen,
+                                  size: 18,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  message.toolCall?['toolName']?.toString() ??
+                                      message.toolCall?['label']?.toString() ??
+                                      'PDF to Word Conversion',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: AiAgentTheme.primaryGreen,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          // Real honest indeterminate progress indicator connected to actual execution stage
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              backgroundColor: isDark ? const Color(0xFF162E20) : const Color(0xFFE2ECE5),
+                              valueColor: const AlwaysStoppedAnimation<Color>(AiAgentTheme.primaryGreen),
+                              minHeight: 4,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          _buildStageItem('Preparing file', isDone: true, isDark: isDark),
+                          const SizedBox(height: 5),
+                          _buildStageItem(
+                            'Processing with Vertex Docs',
+                            isDone: message.executionStage != 'Preparing input file' &&
+                                message.executionStage != 'Processing document structure',
+                            isCurrent: message.executionStage == 'Processing document structure',
+                            isDark: isDark,
+                          ),
+                          const SizedBox(height: 5),
+                          _buildStageItem(
+                            'Generating output',
+                            isCurrent: message.executionStage == 'Generating final output' ||
+                                message.executionStage == 'Writing converted file',
+                            isDark: isDark,
+                          ),
+                        ],
+                      ),
                     ),
                   ],
 
                   // Tool Call Suggestion Card (Awaiting user trigger)
                   if (message.toolCall != null &&
                       message.convertedFilePath == null &&
-                      message.status != 'PROCESSING' &&
-                      message.status != 'FAILED' &&
-                      message.status != 'CANCELLED' &&
-                      message.status != 'AWAITING_COMPRESS_PARAMS' &&
-                      message.status != 'AWAITING_COMPRESS_CONFIRMATION' &&
-                      message.status != 'AWAITING_SPLIT_PARAMS' &&
-                      message.status != 'AWAITING_TRANSLATE_PARAMS' &&
-                      message.status != 'AWAITING_TOOL_PARAMS') ...[
+                      message.executionStage == null &&
+                      message.status != 'PROCESSING') ...[
                     const SizedBox(height: 10),
                     Container(
                       padding: const EdgeInsets.all(12),
@@ -848,10 +642,10 @@ class ChatBubble extends StatelessWidget {
                     ),
                   ],
 
-                  // Completed File Card (Screenshot 2 design for all tools)
+                  // Completed File Card
                   if (message.convertedFilePath != null) ...[
                     const SizedBox(height: 10),
-                    CompletedFileResultCard(message: message),
+                    _buildCompletedFileCard(context, isDark: isDark),
                   ],
 
                   // Clarification Questions / Suggested Prompts
@@ -911,90 +705,6 @@ class ChatBubble extends StatelessWidget {
                       children: message.citations.map((c) {
                         return CitationChip(citation: c);
                       }).toList(),
-                    ),
-                  ],
-
-                  // Document Analysis Quick Actions (Screen 4)
-                  if (onSuggestionTap != null &&
-                      !message.isStreaming &&
-                      message.toolCall == null &&
-                      message.convertedFilePath == null &&
-                      message.content.isNotEmpty &&
-                      (message.citations.isNotEmpty ||
-                          message.content.toLowerCase().contains('summary') ||
-                          message.content.toLowerCase().contains('document analysis'))) ...[
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: () => onSuggestionTap!(
-                            'Provide a detailed summary of this document.',
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            backgroundColor: isDark
-                                ? AiAgentTheme.chipBgDark
-                                : Colors.white,
-                            side: BorderSide(color: AiAgentTheme.border(context)),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(18),
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          icon: Icon(
-                            Icons.article_outlined,
-                            size: 14,
-                            color: AiAgentTheme.primaryActionGreen(context),
-                          ),
-                          label: Text(
-                            'Detailed Summary',
-                            style: AiAgentTheme.cleanText(
-                              context,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => onSuggestionTap!(
-                            'Extract the key points from this document.',
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            backgroundColor: isDark
-                                ? AiAgentTheme.chipBgDark
-                                : Colors.white,
-                            side: BorderSide(color: AiAgentTheme.border(context)),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(18),
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          icon: Icon(
-                            Icons.add_rounded,
-                            size: 15,
-                            color: AiAgentTheme.primaryActionGreen(context),
-                          ),
-                          label: Text(
-                            'Key Points',
-                            style: AiAgentTheme.cleanText(
-                              context,
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
                     ),
                   ],
 
@@ -1070,7 +780,7 @@ class ChatBubble extends StatelessWidget {
                           SharePlus.instance.share(
                             ShareParams(
                               text: message.content,
-                              subject: 'VertexAI',
+                              subject: 'Vertex Docs AI',
                             ),
                           );
                         },
@@ -1118,288 +828,6 @@ class ChatBubble extends StatelessWidget {
     );
   }
 
-  Widget _buildProcessingCard(BuildContext context, {bool isDark = false}) {
-    final stage = message.executionStage ?? 'Preparing input file';
-    final bool isPreparing = stage == 'Preparing input file';
-    final bool isStructuring = stage == 'Processing document structure';
-    final bool isValidating = stage == 'Validating output file';
-    final bool isGenerating = !isPreparing && !isStructuring && !isValidating;
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF09120D) : const Color(0xFFF7FAF8),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: AiAgentTheme.primaryGreen.withValues(alpha: 0.4),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: AiAgentTheme.primaryGreen.withValues(alpha: 0.08),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF14231A) : const Color(0xFFE9F8EE),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Icon(
-                  Icons.transform_rounded,
-                  color: AiAgentTheme.primaryGreen,
-                  size: 18,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  message.toolCall?['toolName']?.toString() ??
-                      message.toolCall?['label']?.toString() ??
-                      'Processing Document',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: AiAgentTheme.primaryGreen,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              backgroundColor:
-                  isDark ? const Color(0xFF162E20) : const Color(0xFFE2ECE5),
-              valueColor: const AlwaysStoppedAnimation<Color>(
-                AiAgentTheme.primaryGreen,
-              ),
-              minHeight: 4,
-            ),
-          ),
-          const SizedBox(height: 10),
-          _buildStageItem(
-            'Preparing file',
-            isDone: !isPreparing,
-            isCurrent: isPreparing,
-            isDark: isDark,
-          ),
-          const SizedBox(height: 5),
-          _buildStageItem(
-            'Processing with Vertex Docs',
-            isDone: isGenerating || isValidating,
-            isCurrent: isStructuring,
-            isDark: isDark,
-          ),
-          const SizedBox(height: 5),
-          _buildStageItem(
-            isGenerating ? stage : 'Generating output',
-            isDone: isValidating,
-            isCurrent: isGenerating,
-            isDark: isDark,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCompressConfirmationCard(BuildContext context, {bool isDark = false}) {
-    final tc = message.toolCall!;
-    final origSize = (tc['originalSize'] as num?)?.toInt() ?? 0;
-    final outSize = (tc['outputSize'] as num?)?.toInt() ?? 0;
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF231A09) : const Color(0xFFFFFBEB),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: const Color(0xFFF59E0B).withValues(alpha: 0.5),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded, size: 18, color: Color(0xFFD97706)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Target size not achievable without losing readability',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    color: isDark ? const Color(0xFFFCD34D) : const Color(0xFF92400E),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Original: ${_formatBytes(origSize)} → Smallest readable: ${_formatBytes(outSize)}. Continue with this file?',
-            style: TextStyle(
-              fontSize: 12,
-              color: isDark ? const Color(0xFFFDE68A) : const Color(0xFF78350F),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () {
-                    context.read<AiAssistantProvider>().cancelPendingToolMessage(message);
-                  },
-                  style: OutlinedButton.styleFrom(
-                    side: const BorderSide(color: Color(0xFFD97706)),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  child: const Text(
-                    'Cancel',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFFD97706)),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: () {
-                    context.read<AiAssistantProvider>().confirmSmallestCompression(message);
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AiAgentTheme.primaryGreen,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                    elevation: 0,
-                  ),
-                  child: Text(
-                    'Save (${_formatBytes(outSize)})',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFailureCard(BuildContext context, {bool isDark = false}) {
-    final errorMsg = message.toolCall?['errorMessage']?.toString() ??
-        message.content.replaceFirst('❌ ', '').trim();
-    final canRetry = message.toolCall?['toolId'] != null;
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF231012) : const Color(0xFFFEF2F2),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: const Color(0xFFEF4444).withValues(alpha: 0.45),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.error_outline_rounded,
-                size: 18,
-                color: Color(0xFFDC2626),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${message.toolCall?['toolName'] ?? 'Operation'} failed',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFFDC2626),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            errorMsg,
-            style: TextStyle(
-              fontSize: 12,
-              color: isDark ? const Color(0xFFFCA5A5) : const Color(0xFF7F1D1D),
-            ),
-          ),
-          if (canRetry) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ElevatedButton.icon(
-                  onPressed: () {
-                    context.read<AiAssistantProvider>().retryToolExecution(message);
-                  },
-                  icon: const Icon(Icons.refresh_rounded, size: 15, color: Colors.white),
-                  label: const Text(
-                    'Retry',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFDC2626),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    elevation: 0,
-                  ),
-                ),
-                if (message.toolCall?['missingOfflineLanguageCode'] != null)
-                  ElevatedButton.icon(
-                    onPressed: () {
-                      context
-                          .read<AiAssistantProvider>()
-                          .downloadTranslationModelAndRetry(message);
-                    },
-                    icon: const Icon(Icons.download_rounded, size: 15, color: Colors.white),
-                    label: Text(
-                      'Download ${message.toolCall?['missingOfflineLanguageName'] ?? ''} Model',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                      ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AiAgentTheme.primaryActionGreen(context),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      elevation: 0,
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
   Widget _buildStageItem(String label, {bool isDone = false, bool isCurrent = false, bool isDark = false}) {
     return Row(
       children: [
@@ -1431,6 +859,190 @@ class ChatBubble extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildCompletedFileCard(BuildContext context, {bool isDark = false}) {
+    final path = message.convertedFilePath!;
+    final fileName = path.split(RegExp(r'[\\/]')).last;
+    final file = File(path);
+    final sizeBytes = message.fileSizeBytes ?? (file.existsSync() ? file.lengthSync() : 0);
+    final formattedSize = _formatBytes(sizeBytes);
+    final ext = fileName.contains('.') ? fileName.split('.').last.toUpperCase() : 'DOCUMENT';
+
+    final origSize = message.toolCall?['originalSize'] as int?;
+    final reduction = message.toolCall?['reductionPercentage'] as double?;
+    final toolName = message.toolCall?['toolName']?.toString() ?? '';
+    final isCompression = toolName.contains('Compress') || reduction != null;
+    final heading = isCompression
+        ? 'Compression completed'
+        : 'Conversion completed';
+
+    String formatName = '$ext Document';
+    if (ext == 'DOCX' || ext == 'DOC') formatName = 'Word Document';
+    if (ext == 'XLSX' || ext == 'XLS') formatName = 'Excel Spreadsheet';
+    if (ext == 'PPTX' || ext == 'PPT') formatName = 'PowerPoint Presentation';
+    if (ext == 'PDF') formatName = 'PDF Document';
+    if (ext == 'TXT') formatName = 'Plain Text File';
+    if (ext == 'MD') formatName = 'Markdown Document';
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF09120D) : const Color(0xFFF7FAF8),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AiAgentTheme.primaryGreen.withValues(alpha: 0.45)),
+        boxShadow: [
+          BoxShadow(
+            color: AiAgentTheme.primaryGreen.withValues(alpha: 0.08),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.check_circle_rounded, size: 16, color: AiAgentTheme.primaryGreen),
+              const SizedBox(width: 6),
+              Text(
+                heading,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: AiAgentTheme.primaryGreen,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            fileName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              color: isDark ? Colors.white : const Color(0xFF14231A),
+            ),
+          ),
+          if (isCompression && origSize != null && origSize > 0) ...[
+            const SizedBox(height: 3),
+            Text(
+              'Original: ${_formatBytes(origSize)}  →  Output: $formattedSize',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: isDark ? const Color(0xFF9EABA2) : const Color(0xFF5E7366),
+              ),
+            ),
+            if (reduction != null && reduction > 0)
+              Text(
+                'Saved: ${reduction.toStringAsFixed(1)}%',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  color: AiAgentTheme.primaryGreen,
+                ),
+              ),
+          ] else ...[
+            const SizedBox(height: 2),
+            Text(
+              '$formatName · $formattedSize',
+              style: TextStyle(
+                fontSize: 11,
+                color: isDark ? const Color(0xFF9EABA2) : const Color(0xFF5E7366),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          // Wrap ensures NO RenderFlex overflow on any mobile screen width
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              // Open File
+              OutlinedButton.icon(
+                onPressed: () async {
+                  if (file.existsSync()) {
+                    await OpenFilex.open(path);
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('File not found on device')),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.visibility_rounded, size: 14, color: AiAgentTheme.primaryGreen),
+                label: const Text('Open File', style: TextStyle(fontSize: 11.5, color: AiAgentTheme.primaryGreen, fontWeight: FontWeight.bold)),
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: AiAgentTheme.primaryGreen),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: const Size(60, 32),
+                ),
+              ),
+              // Download
+              OutlinedButton.icon(
+                onPressed: () => _downloadFile(context, path),
+                icon: const Icon(Icons.download_rounded, size: 14, color: AiAgentTheme.primaryGreen),
+                label: const Text('Download', style: TextStyle(fontSize: 11.5, color: AiAgentTheme.primaryGreen, fontWeight: FontWeight.bold)),
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: AiAgentTheme.primaryGreen),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  minimumSize: const Size(70, 32),
+                ),
+              ),
+              // Share
+              ElevatedButton.icon(
+                onPressed: () {
+                  if (file.existsSync()) {
+                    SharePlus.instance.share(
+                      ShareParams(
+                        files: [XFile(path)],
+                        text: 'Created with JM Vertex Docs Mobile',
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.share_rounded, size: 14, color: Colors.white),
+                label: const Text('Share', style: TextStyle(fontSize: 11.5, color: Colors.white, fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AiAgentTheme.primaryGreen,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  minimumSize: const Size(60, 32),
+                  elevation: 0,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _downloadFile(BuildContext context, String filePath) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            const Icon(Icons.check_circle_outline_rounded, color: Colors.white, size: 16),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Saved to Local Vault: ${filePath.split(RegExp(r"[\\/]")).last}',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+        backgroundColor: AiAgentTheme.primaryGreen,
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 

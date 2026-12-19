@@ -6,7 +6,6 @@ import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/file_type_registry.dart';
 import '../../../core/widgets/universal_operation_success_screen.dart';
 import '../services/document_conversion_engine.dart';
 import '../services/local_pdf_service.dart';
@@ -76,27 +75,12 @@ class _OdsToPdfScreenState extends State<OdsToPdfScreen> {
   Future<void> _pickFile() async {
     try {
       final res = await FilePicker.pickFiles(
-        type: FileType.any,
+        type: FileType.custom,
+        allowedExtensions: ['ods'],
       );
-      if (res.isNotEmpty) {
-        final pf = res.first;
-        final path = pf.path;
-        if (path == null || path.isEmpty) return;
-        final isOds = pf.name.toLowerCase().endsWith('.ods') ||
-            path.toLowerCase().endsWith('.ods') ||
-            pf.extension?.toLowerCase() == 'ods' ||
-            (await FileTypeRegistry.detectExtensionFromFile(File(path))) == 'ods';
-        if (!isOds) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Please select a valid .ods spreadsheet file.')),
-            );
-          }
-          return;
-        }
-        final f = File(path);
-        final displayName = pf.name.toLowerCase().endsWith('.ods') ? pf.name : '${pf.name}.ods';
-        await _loadFile(f, displayName);
+      if (res.isNotEmpty && res.first.path != null) {
+        final f = File(res.first.path!);
+        await _loadFile(f, res.first.name);
       }
     } catch (e) {
       if (mounted) {

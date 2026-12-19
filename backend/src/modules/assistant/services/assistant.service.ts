@@ -430,28 +430,4 @@ Rules:
   public static async getUsage(userId: string) {
     return await AssistantUsageService.getUsageStatus(userId);
   }
-
-  public static async releaseUsage(
-    userId: string,
-    options: { messages?: number; voiceSeconds?: number }
-  ) {
-    return await AssistantUsageService.releaseConsumedUsage(userId, options);
-  }
-
-  /**
-   * Reports VertexAI service readiness based on active AIProviderManager configuration.
-   */
-  public static async getStatus() {
-    const provider = AiProviderManager.resolveProvider();
-    const configured = AiProviderManager.isConfigured();
-    const online = configured && (provider === "gemini" || provider === "openai" || (await this.checkAiAvailability()));
-
-    return {
-      online,
-      configured,
-      provider,
-      brandName: "VertexAI",
-      statusLabel: online ? "VertexAI Online" : "VertexAI Offline",
-    };
-  }
 }

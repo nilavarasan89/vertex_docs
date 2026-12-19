@@ -1,12 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../../core/theme/ai_agent_theme.dart';
 
 class AttachedDocumentCard extends StatelessWidget {
   final String title;
   final bool isLocal;
-  final int? sizeBytes;
   final VoidCallback onDetach;
   final VoidCallback? onTap;
 
@@ -14,16 +12,9 @@ class AttachedDocumentCard extends StatelessWidget {
     super.key,
     required this.title,
     required this.isLocal,
-    this.sizeBytes,
     required this.onDetach,
     this.onTap,
   });
-
-  String _formatSize(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -31,10 +22,10 @@ class AttachedDocumentCard extends StatelessWidget {
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: AiAgentTheme.chipBgLight,
+        color: AppColors.royalBlueSoft,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: AiAgentTheme.actionGreen.withValues(alpha: 0.28),
+          color: AppColors.accentViolet.withValues(alpha: 0.25),
         ),
       ),
       child: Row(
@@ -98,11 +89,9 @@ class AttachedDocumentCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      sizeBytes != null && sizeBytes! > 0
-                          ? _formatSize(sizeBytes!)
-                          : 'Ready for Q&A',
-                      style: const TextStyle(
+                    const Text(
+                      'Ready for Q&A',
+                      style: TextStyle(
                         fontSize: 11,
                         color: AppColors.textSecondary,
                       ),

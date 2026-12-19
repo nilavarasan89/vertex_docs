@@ -226,13 +226,7 @@ export class OcrService {
         // Overlay transparent text layer on scanned page for Ctrl+F searchability
         const page = pdfDoc.getPage(i);
         const { width, height } = page.getSize();
-        const safeText = pageText
-          .replace(/[\u2018\u2019]/g, "'")
-          .replace(/[\u201C\u201D]/g, '"')
-          .replace(/[\u2013\u2014]/g, "-")
-          .replace(/[^\x20-\x7E\xA0-\xFF]/g, " ")
-          .substring(0, 300);
-        page.drawText(safeText, {
+        page.drawText(pageText.substring(0, 300), {
           x: 20,
           y: height - 40,
           size: 8,

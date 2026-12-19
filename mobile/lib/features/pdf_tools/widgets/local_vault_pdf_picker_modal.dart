@@ -10,27 +10,22 @@ import '../../documents/providers/document_provider.dart';
 
 class LocalVaultPdfPickerModal extends StatefulWidget {
   final List<String> alreadySelectedPaths;
-  final bool allowAllSupportedFiles;
 
   const LocalVaultPdfPickerModal({
     super.key,
     this.alreadySelectedPaths = const [],
-    this.allowAllSupportedFiles = false,
   });
 
   static Future<List<DocumentModel>?> show(
     BuildContext context, {
     List<String> alreadySelectedPaths = const [],
-    bool allowAllSupportedFiles = false,
   }) {
     return showModalBottomSheet<List<DocumentModel>>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => LocalVaultPdfPickerModal(
-        alreadySelectedPaths: alreadySelectedPaths,
-        allowAllSupportedFiles: allowAllSupportedFiles,
-      ),
+      builder: (_) =>
+          LocalVaultPdfPickerModal(alreadySelectedPaths: alreadySelectedPaths),
     );
   }
 
@@ -54,9 +49,9 @@ class _LocalVaultPdfPickerModalState extends State<LocalVaultPdfPickerModal> {
   Widget build(BuildContext context) {
     final docProvider = context.watch<DocumentProvider>();
 
-    // Filter files available locally in app-private storage
+    // Filter PDFs available locally in app-private storage
     final localPdfs = docProvider.documents.where((doc) {
-      if (!widget.allowAllSupportedFiles && !doc.isPdf) return false;
+      if (!doc.isPdf) return false;
       if (!doc.isLocallyAvailable) return false;
       if (doc.storagePath == null || !File(doc.storagePath!).existsSync()) {
         return false;
@@ -71,7 +66,7 @@ class _LocalVaultPdfPickerModalState extends State<LocalVaultPdfPickerModal> {
     }).toList();
 
     final allLocalPdfs = docProvider.documents
-        .where((d) => (widget.allowAllSupportedFiles || d.isPdf) && d.isLocallyAvailable)
+        .where((d) => d.isPdf && d.isLocallyAvailable)
         .toList();
 
     return Container(

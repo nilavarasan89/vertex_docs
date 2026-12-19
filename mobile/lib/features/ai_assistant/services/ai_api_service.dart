@@ -18,44 +18,6 @@ class AiApiService {
     return AssistantUsageModel.fromJson(data);
   }
 
-  /// Releases consumed usage when a tool task fails or is cancelled
-  static Future<AssistantUsageModel?> releaseUsage({
-    int messages = 1,
-    int voiceSeconds = 0,
-  }) async {
-    try {
-      final response = await ApiClient.post(
-        ApiEndpoints.assistantUsageRelease,
-        body: {
-          'messages': messages,
-          'voiceSeconds': voiceSeconds,
-        },
-        requiresAuth: true,
-      );
-      final data = response['data'];
-      if (data is Map<String, dynamic>) {
-        return AssistantUsageModel.fromJson(data);
-      }
-    } catch (_) {
-      // Best-effort release
-    }
-    return null;
-  }
-
-  /// Checks VertexAI (Gemini-backed) service availability via backend
-  static Future<Map<String, dynamic>> getStatus() async {
-    final response = await ApiClient.get(
-      ApiEndpoints.assistantStatus,
-      requiresAuth: true,
-    );
-
-    final data = response['data'];
-    if (data is Map<String, dynamic>) {
-      return data;
-    }
-    return {'online': false, 'configured': false, 'statusLabel': 'VertexAI Offline'};
-  }
-
   /// Sends a natural language query or voice input to the Vertex AI Assistant
   static Future<Map<String, dynamic>> sendAssistantChat({
     required String message,
@@ -145,7 +107,7 @@ class AiApiService {
   /// Lists all conversations owned by the active user
   static Future<List<AiConversationModel>> getConversations() async {
     final response = await ApiClient.get(
-      ApiEndpoints.assistantConversations,
+      ApiEndpoints.aiConversations,
       requiresAuth: true,
     );
 
@@ -159,7 +121,7 @@ class AiApiService {
   /// Retrieves a specific conversation with all historical messages and citations
   static Future<AiConversationModel> getConversation(String id) async {
     final response = await ApiClient.get(
-      ApiEndpoints.assistantConversation(id),
+      ApiEndpoints.aiConversation(id),
       requiresAuth: true,
     );
 
@@ -170,7 +132,7 @@ class AiApiService {
   /// Permanently deletes a conversation
   static Future<void> deleteConversation(String id) async {
     await ApiClient.delete(
-      ApiEndpoints.assistantConversation(id),
+      ApiEndpoints.aiConversation(id),
       requiresAuth: true,
     );
   }

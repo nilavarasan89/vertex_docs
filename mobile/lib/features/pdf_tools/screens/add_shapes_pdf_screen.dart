@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -852,43 +851,10 @@ class _VectorShapeThumbnailPainter extends CustomPainter {
         break;
 
       case ShapeType.circle:
-      case ShapeType.oval:
         if (shape.fillMode != ShapeFillMode.transparent) {
           canvas.drawOval(rect, fillPaint);
         }
         canvas.drawOval(rect, strokePaint);
-        break;
-
-      case ShapeType.triangle:
-        final tri = Path()
-          ..moveTo(size.width / 2, 0)
-          ..lineTo(size.width, size.height)
-          ..lineTo(0, size.height)
-          ..close();
-        if (shape.fillMode != ShapeFillMode.transparent) {
-          canvas.drawPath(tri, fillPaint);
-        }
-        canvas.drawPath(tri, strokePaint);
-        break;
-
-      case ShapeType.polygon:
-        final hex = Path();
-        final cx = size.width / 2;
-        final cy = size.height / 2;
-        for (int i = 0; i < 6; i++) {
-          final a = (math.pi / 3) * i - math.pi / 2;
-          final pt = Offset(cx + cx * math.cos(a), cy + cy * math.sin(a));
-          if (i == 0) {
-            hex.moveTo(pt.dx, pt.dy);
-          } else {
-            hex.lineTo(pt.dx, pt.dy);
-          }
-        }
-        hex.close();
-        if (shape.fillMode != ShapeFillMode.transparent) {
-          canvas.drawPath(hex, fillPaint);
-        }
-        canvas.drawPath(hex, strokePaint);
         break;
 
       case ShapeType.line:
