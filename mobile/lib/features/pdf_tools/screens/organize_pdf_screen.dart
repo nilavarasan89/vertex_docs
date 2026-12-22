@@ -9,6 +9,7 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/utils/file_utils.dart';
 import '../../../core/utils/page_range_parser.dart';
 import '../../documents/providers/document_provider.dart';
+import '../../pdf_intelligence/services/local_ai_history_service.dart';
 import '../../preview/screens/pdf_preview_screen.dart';
 import '../services/local_pdf_service.dart';
 import '../services/organize_pdf_engine.dart';
@@ -500,6 +501,20 @@ class _OrganizePdfScreenState extends State<OrganizePdfScreen> {
         await docProvider.addDocument(result.document);
       }
 
+      if (result.document.storagePath != null &&
+          result.document.storagePath!.isNotEmpty) {
+        await LocalAiHistoryService.recordOperation(
+          toolId: 'pdf_extract_pages',
+          toolName: 'Extract Pages',
+          originalFileName: _fileName ?? _selectedFile!.path.split(RegExp(r'[/\\]')).last,
+          generatedFileName: result.document.fileName,
+          outputFilePath: result.document.storagePath!,
+          fileSizeBytes: result.document.fileSizeBytes,
+          textPreview: 'Extracted ${result.pageCount} pages into a standalone PDF document.',
+          storageTarget: 'Local Vault',
+        );
+      }
+
       setState(() => _isProcessing = false);
 
       if (mounted) {
@@ -821,6 +836,20 @@ class _OrganizePdfScreenState extends State<OrganizePdfScreen> {
       if (mounted) {
         final docProvider = context.read<DocumentProvider>();
         await docProvider.addDocument(result.document);
+      }
+
+      if (result.document.storagePath != null &&
+          result.document.storagePath!.isNotEmpty) {
+        await LocalAiHistoryService.recordOperation(
+          toolId: 'pdf_organize',
+          toolName: 'Organize PDF',
+          originalFileName: _fileName ?? _selectedFile!.path.split(RegExp(r'[/\\]')).last,
+          generatedFileName: result.document.fileName,
+          outputFilePath: result.document.storagePath!,
+          fileSizeBytes: result.document.fileSizeBytes,
+          textPreview: 'Reorganized PDF with ${result.pageCount} pages saved to Local Vault.',
+          storageTarget: 'Local Vault',
+        );
       }
 
       setState(() => _isProcessing = false);

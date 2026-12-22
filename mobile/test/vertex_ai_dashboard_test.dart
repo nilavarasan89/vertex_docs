@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vertexdoxs/features/ai_assistant/providers/ai_assistant_provider.dart';
 import 'package:vertexdoxs/features/ai_assistant/screens/vertex_ai_dashboard_screen.dart';
-import 'package:vertexdoxs/features/ai_assistant/widgets/ai_agent_header.dart';
+import 'package:vertexdoxs/features/ai_assistant/widgets/vertex_chatbot_app_bar.dart';
 import 'package:vertexdoxs/features/ai_assistant/widgets/ai_chat_input_card.dart';
 import 'package:vertexdoxs/features/ai_assistant/widgets/ai_hero_card.dart';
 import 'package:vertexdoxs/features/ai_assistant/widgets/ai_quick_suggestions.dart';
@@ -48,29 +48,26 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
 
         // 1. Header
-        expect(find.byType(AiAgentHeader), findsOneWidget);
-        expect(find.text('Vertex Docs AI'), findsAtLeastNWidgets(1));
-        expect(find.text('AI AGENT'), findsOneWidget);
-        expect(find.byIcon(Icons.notifications_outlined), findsOneWidget);
-        expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
+        expect(find.byType(VertexChatbotAppBar), findsOneWidget);
+        expect(find.text('VertexAI'), findsAtLeastNWidgets(1));
+        expect(find.byIcon(Icons.notifications_none_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.more_vert_rounded), findsAtLeastNWidgets(1));
 
         // 2. Hero Section
         expect(find.byType(AiHeroCard), findsOneWidget);
-        expect(find.text('JM Vertex Docs AI'), findsAtLeastNWidgets(1));
-        expect(find.text('Intelligent document assistant'), findsOneWidget);
+        expect(find.text('AI Chatbot'), findsAtLeastNWidgets(1));
         expect(
-          find.text(
-            'Convert, summarize, translate, edit, secure and chat with your PDFs using on-device intelligence.',
-          ),
+          find.text('Your intelligent document\nand image assistant'),
           findsOneWidget,
         );
         expect(find.byType(VertexAiRobotIllustration), findsOneWidget);
 
-        // Feature indicators
-        expect(find.text('Secure'), findsOneWidget);
-        expect(find.text('Fast'), findsOneWidget);
-        expect(find.text('Accurate'), findsOneWidget);
-        expect(find.text('AI-Powered'), findsOneWidget);
+        // Core 2x2 Capability Grid & Recent Chats
+        expect(find.text('Ask Anything'), findsOneWidget);
+        expect(find.text('Analyze Documents'), findsOneWidget);
+        expect(find.text('Work with Images'), findsOneWidget);
+        expect(find.text('Generate Content'), findsOneWidget);
+        expect(find.text('Recent Chats'), findsOneWidget);
 
         // 3. AI Chat Input
         expect(find.byType(AiChatInputCard), findsOneWidget);
@@ -114,14 +111,16 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
 
-      await tester.tap(find.byIcon(Icons.menu_rounded));
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byIcon(Icons.more_vert_rounded).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('About VertexAI'));
+      await tester.pumpAndSettle();
 
       expect(find.text('About Vertex AI'), findsOneWidget);
       expect(find.text('Got it'), findsOneWidget);
 
       await tester.tap(find.text('Got it'));
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
       expect(find.text('About Vertex AI'), findsNothing);
     });
 

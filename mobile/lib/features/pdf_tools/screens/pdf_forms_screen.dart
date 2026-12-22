@@ -1,11 +1,16 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:printing/printing.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../documents/providers/document_provider.dart';
+import '../../pdf_intelligence/services/local_ai_history_service.dart';
+import '../../preview/screens/pdf_preview_screen.dart';
 import '../services/local_pdf_service.dart';
 import '../widgets/document_picker_hero_card.dart';
 import '../widgets/fixed_bottom_action_bar.dart';
@@ -37,9 +42,16 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
   final List<PdfFormFieldModel> _fields = [];
   final Map<String, TextEditingController> _textControllers = {};
   final Map<String, dynamic> _formValues = {};
+  final List<Map<String, dynamic>> _customFields = [];
+  int? _selectedCustomIndex;
   bool _flatten = false;
   bool _designerMode = false;
   int _designerPage = 1;
+
+  Uint8List? _pdfBytes;
+  int _currentPreviewPage = 1;
+  double _previewZoom = 1.0;
+  final Map<int, Uint8List> _pagePngCache = {};
 
   bool _isLoadingFields = false;
   bool _isProcessing = false;
@@ -83,12 +95,19 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
     });
 
     final size = file.existsSync() ? file.lengthSync() : await file.length();
+    final bytes = await file.readAsBytes();
     final pages = await LocalPdfService.getPageCount(file);
+    _pagePngCache.clear();
 
     try {
       final inspectResult = await LocalPdfService.inspectFormFields(file);
       if (mounted) {
         setState(() {
+          _pdfBytes = bytes;
+          _currentPreviewPage = 1;
+          _previewZoom = 1.0;
+          _customFields.clear();
+          _selectedCustomIndex = null;
           _fileSize = size;
           _pageCount = pages;
           _fields.addAll(inspectResult.fields);
@@ -144,7 +163,124 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
     }
   }
 
-  Future<void> _executeFillForm() async {
+  Future<Uint8List?> _renderPreviewPage(int pageNum) async {
+    if (_pdfBytes == null) return null;
+    if (_pagePngCache.containsKey(pageNum)) return _pagePngCache[pageNum];
+    try {
+      await for (final page in Printing.raster(
+        _pdfBytes!,
+        pages: [pageNum - 1],
+        dpi: 110,
+      )) {
+        final png = await page.toPng();
+        _pagePngCache[pageNum] = png;
+        return png;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _addCustomField(String type) async {
+    if (_selectedFile == null) return;
+    if (type == 'signature') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: AppColors.surfaceCardColor(context),
+          title: const Text('Add Signature Field'),
+          content: const Text(
+            'This adds an interactive PDF signature field (electronic signature) to the selected page. Continue?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
+    String? imagePath;
+    if (type == 'image') {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (picked == null) return;
+      imagePath = picked.path;
+    }
+
+    final idx = _customFields.length + 1;
+    final defaultName = '${type}_$idx';
+    setState(() {
+      _customFields.add({
+        'type': type,
+        'name': defaultName,
+        'defaultValue': type == 'date' ? 'DD/MM/YYYY' : '',
+        'placeholder': type == 'text'
+            ? 'Label Text'
+            : type == 'text_field'
+                ? 'Enter value...'
+                : type == 'checkbox'
+                    ? 'Option'
+                    : '',
+        'page': _currentPreviewPage,
+        'nx': 0.12,
+        'ny': (0.14 + (_customFields.length % 6) * 0.11).clamp(0.1, 0.8),
+        'nw': type == 'checkbox' ? 0.25 : 0.42,
+        'nh': type == 'signature' || type == 'image' ? 0.1 : 0.06,
+        'required': false,
+        'readOnly': false,
+        'multiline': false,
+        'fontSize': 11.0,
+        'options': ['Option 1', 'Option 2'],
+        if (imagePath != null) 'imagePath': imagePath,
+      });
+      _selectedCustomIndex = _customFields.length - 1;
+    });
+  }
+
+  Future<void> _previewFormPdf() async {
+    if (_selectedFile == null) return;
+    for (final entry in _textControllers.entries) {
+      _formValues[entry.key] = entry.value.text;
+    }
+    setState(() {
+      _isProcessing = true;
+      _processingStep = 'Generating form preview...';
+      _processingProgress = 0.5;
+    });
+    try {
+      final result = await LocalPdfService.saveCustomPdfForm(
+        file: _selectedFile!,
+        existingFieldValues: _formValues,
+        customFields: _customFields,
+        flatten: false,
+        outputTitle: 'Preview_Form_${DateTime.now().millisecondsSinceEpoch % 10000}',
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PdfPreviewScreen(document: result.document),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = e.toString().replaceAll('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  Future<void> _executeFillForm({bool? forceFlatten}) async {
     if (_selectedFile == null) return;
 
     // Collect values from text controllers
@@ -152,15 +288,17 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
       _formValues[entry.key] = entry.value.text;
     }
 
+    final shouldFlatten = forceFlatten ?? _flatten;
+
     setState(() {
       _isProcessing = true;
-      _processingStep = 'Populating ${_fields.length} form field values...';
-      _processingProgress = 0.3;
+      _processingStep = 'Saving ${_fields.length + _customFields.length} form field(s)...';
+      _processingProgress = 0.35;
       _errorMessage = null;
     });
 
     try {
-      if (_flatten) {
+      if (shouldFlatten) {
         setState(() {
           _processingStep =
               'Flattening form into non-editable graphics stream...';
@@ -169,18 +307,38 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
       }
 
       final newFields = _fields.where((f) => f.isNewlyAdded).toList();
-      final result = await LocalPdfService.fillPdfForm(
-        file: _selectedFile!,
-        fieldValues: _formValues,
-        newFields: newFields.isNotEmpty ? newFields : null,
-        flatten: _flatten,
-        outputTitle: '${_fileName?.replaceAll('.pdf', '')}_Filled',
-      );
+      final result = (_designerMode && _customFields.isEmpty && newFields.isNotEmpty)
+          ? await LocalPdfService.fillPdfForm(
+              file: _selectedFile!,
+              fieldValues: _formValues,
+              newFields: newFields,
+              flatten: shouldFlatten,
+              outputTitle: '${_fileName?.replaceAll('.pdf', '')}_Filled',
+            )
+          : await LocalPdfService.saveCustomPdfForm(
+              file: _selectedFile!,
+              existingFieldValues: _formValues,
+              customFields: _customFields,
+              flatten: shouldFlatten,
+              outputTitle: '${_fileName?.replaceAll('.pdf', '')}_Form_${DateTime.now().millisecondsSinceEpoch % 10000}',
+            );
 
       setState(() {
         _processingStep = 'Saving to Local Vault...';
         _processingProgress = 0.95;
       });
+
+      await LocalAiHistoryService.recordOperation(
+        toolId: 'pdf_forms',
+        toolName: 'PDF Forms',
+        originalFileName: _fileName ?? 'Document.pdf',
+        generatedFileName: result.document.fileName,
+        outputFilePath: result.document.storagePath ?? '',
+        fileSizeBytes: result.sizeBytes,
+        textPreview:
+            '${_fields.length} existing + ${_customFields.length} added fields (${shouldFlatten ? "Flattened PDF" : "Interactive AcroForm"})',
+        storageTarget: 'Local Vault',
+      );
 
       if (!mounted) return;
       context.read<DocumentProvider>().addDocument(result.document);
@@ -189,10 +347,10 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
         context,
         document: result.document,
         pageCount: result.pageCount,
-        toolTitle: 'Form Saved',
-        customNote: _flatten
-            ? 'Form values saved and flattened into permanent non-editable graphics.'
-            : 'Interactive form values populated; form fields remain editable.',
+        toolTitle: shouldFlatten ? 'Saved as PDF' : 'Interactive Form Saved',
+        customNote: shouldFlatten
+            ? 'Form values and added fields saved and flattened into permanent PDF content.'
+            : 'Interactive AcroForm fields saved; reopen in any compatible PDF reader to edit.',
       );
     } catch (e) {
       if (mounted) {
@@ -213,19 +371,52 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
         title: 'PDF Forms',
         subtitle: 'Fill, complete, and flatten interactive AcroForms',
       ),
-      bottomNavigationBar: (_selectedFile != null &&
-              (_fields.isNotEmpty || _designerMode))
-          ? FixedBottomActionBar(
-              label: _designerMode
-                  ? 'Save Form & Fields'
-                  : 'Save Completed Form',
-              icon: Icons.check_circle_rounded,
-              onPressed: !_isProcessing && _fields.isNotEmpty
-                  ? _executeFillForm
-                  : null,
-              isLoading: _isProcessing,
-              summaryText:
-                  '$_pageCount pages • ${_fields.length} field${_fields.length == 1 ? '' : 's'} • ${_flatten ? "Flattened" : "Interactive"}',
+      bottomNavigationBar: (_selectedFile != null && (_fields.isNotEmpty || _customFields.isNotEmpty || _designerMode))
+          ? SafeArea(
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceCardColor(context),
+                  border: Border(top: BorderSide(color: AppColors.borderColor(context))),
+                ),
+                child: Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _isProcessing ? null : _previewFormPdf,
+                      icon: const Icon(Icons.visibility_outlined, size: 16),
+                      label: const Text('Preview', style: TextStyle(fontSize: 12)),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _isProcessing ? null : () => _executeFillForm(forceFlatten: false),
+                        child: const Text(
+                          'Save Form',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: _isProcessing ? null : () => _executeFillForm(forceFlatten: _flatten),
+                        child: const Text(
+                          'Save as PDF',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             )
           : null,
       body: Stack(
@@ -307,9 +498,10 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
                     )
                   else if (_designerMode)
                     _buildDesignerPanel()
-                  else if (_fields.isEmpty)
-                    _buildNoFieldsNotice()
                   else ...[
+                    if (_fields.isEmpty)
+                      _buildNoFieldsNotice(),
+                    const SizedBox(height: 12),
                     OperationInsightCard(
                       title: 'Form Structure Profile',
                       metrics: [
@@ -320,18 +512,30 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
                         ),
                         InsightMetricItem(
                           icon: Icons.assignment_turned_in_rounded,
-                          label: 'Fields Found',
-                          value: '${_fields.length}',
+                          label: 'Fields',
+                          value: '${_fields.length + _customFields.length}',
                         ),
                         InsightMetricItem(
                           icon: Icons.layers_clear_rounded,
                           label: 'Flattening',
-                          value: _flatten ? 'Enabled' : 'Disabled',
+                          value: _flatten ? 'Enabled' : 'Interactive',
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
-                    _buildFormFieldsList(),
+                    const SizedBox(height: 12),
+                    _buildFormToolbox(),
+                    const SizedBox(height: 12),
+                    _buildInteractivePreview(),
+                    if (_selectedCustomIndex != null &&
+                        _selectedCustomIndex! >= 0 &&
+                        _selectedCustomIndex! < _customFields.length) ...[
+                      const SizedBox(height: 12),
+                      _buildFieldPropertiesCard(_selectedCustomIndex!),
+                    ],
+                    if (_fields.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      _buildFormFieldsList(),
+                    ],
                     const SizedBox(height: 16),
                     _buildFlattenOptionCard(),
                   ],
@@ -369,34 +573,376 @@ class _PdfFormsScreenState extends State<PdfFormsScreen> {
 
   Widget _buildNoFieldsNotice() {
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: AppColors.surfaceCardColor(context),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: AppColors.borderColor(context)),
-        boxShadow: AppColors.subtleShadow,
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline_rounded, color: AppColors.primary, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'No existing AcroForm fields found. Use the Form Tools below to add interactive fields.',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AppColors.textSecondaryColor(context),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFormToolbox() {
+    const tools = [
+      ('text', 'Add Text', Icons.title_rounded),
+      ('text_field', 'Text Field', Icons.text_fields_rounded),
+      ('checkbox', 'Checkbox', Icons.check_box_outlined),
+      ('radio', 'Radio', Icons.radio_button_checked_rounded),
+      ('dropdown', 'Dropdown', Icons.arrow_drop_down_circle_outlined),
+      ('signature', 'Signature', Icons.draw_rounded),
+      ('image', 'Image', Icons.image_outlined),
+      ('date', 'Date Field', Icons.calendar_today_rounded),
+    ];
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceCardColor(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.borderColor(context)),
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.info_outline_rounded, color: AppColors.primary, size: 36),
-          SizedBox(height: 12),
           Text(
-            'No Interactive Form Fields Found',
+            'Form Tools',
             style: TextStyle(
               fontWeight: FontWeight.w700,
-              fontSize: 15,
+              fontSize: 13.5,
               color: AppColors.textColor(context),
             ),
           ),
-          SizedBox(height: 6),
-          Text(
-            'This PDF does not contain AcroForm interactive form fields. Re-check existing fields or design new AcroForm fields directly on this PDF.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13,
-              color: AppColors.textSecondaryColor(context),
-              height: 1.4,
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: tools.map((t) {
+              return ActionChip(
+                avatar: Icon(t.$3, size: 16, color: AppColors.primary),
+                label: Text(t.$2, style: const TextStyle(fontSize: 11.5)),
+                onPressed: () => _addCustomField(t.$1),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInteractivePreview() {
+    final pageFields = <int>[];
+    for (int i = 0; i < _customFields.length; i++) {
+      if ((_customFields[i]['page'] as int? ?? 1) == _currentPreviewPage) {
+        pageFields.add(i);
+      }
+    }
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceCardColor(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.borderColor(context)),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                onPressed: _currentPreviewPage > 1
+                    ? () => setState(() => _currentPreviewPage--)
+                    : null,
+              ),
+              Text(
+                'Page $_currentPreviewPage / ${_pageCount > 0 ? _pageCount : 1}',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              IconButton(
+                icon: const Icon(Icons.chevron_right_rounded, size: 20),
+                onPressed: _currentPreviewPage < _pageCount
+                    ? () => setState(() => _currentPreviewPage++)
+                    : null,
+              ),
+              const Spacer(),
+              IconButton(
+                icon: const Icon(Icons.zoom_out_rounded, size: 18),
+                onPressed: _previewZoom > 0.7
+                    ? () => setState(() => _previewZoom = (_previewZoom - 0.15).clamp(0.7, 2.0))
+                    : null,
+              ),
+              Text(
+                '${(_previewZoom * 100).round()}%',
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+              ),
+              IconButton(
+                icon: const Icon(Icons.zoom_in_rounded, size: 18),
+                onPressed: _previewZoom < 2.0
+                    ? () => setState(() => _previewZoom = (_previewZoom + 0.15).clamp(0.7, 2.0))
+                    : null,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          FutureBuilder<Uint8List?>(
+            future: _renderPreviewPage(_currentPreviewPage),
+            builder: (ctx, snap) {
+              if (!snap.hasData || snap.data == null) {
+                return const SizedBox(
+                  height: 200,
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  width: 300 * _previewZoom,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final w = constraints.maxWidth;
+                      final h = w * 1.414;
+                      return SizedBox(
+                        width: w,
+                        height: h,
+                        child: Stack(
+                          children: [
+                            Positioned.fill(
+                              child: Image.memory(
+                                snap.data!,
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                            ...pageFields.map((idx) {
+                              final f = _customFields[idx];
+                              final isSel = _selectedCustomIndex == idx;
+                              final nx = (f['nx'] as num).toDouble();
+                              final ny = (f['ny'] as num).toDouble();
+                              final nw = (f['nw'] as num).toDouble();
+                              final nh = (f['nh'] as num).toDouble();
+                              return Positioned(
+                                left: nx * w,
+                                top: ny * h,
+                                width: (nw * w).clamp(36.0, w),
+                                height: (nh * h).clamp(24.0, h),
+                                child: GestureDetector(
+                                  onTap: () => setState(() => _selectedCustomIndex = idx),
+                                  onPanUpdate: (d) {
+                                    setState(() {
+                                      _selectedCustomIndex = idx;
+                                      f['nx'] = (nx + d.delta.dx / w).clamp(0.0, 0.9);
+                                      f['ny'] = (ny + d.delta.dy / h).clamp(0.0, 0.9);
+                                    });
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.primary.withValues(alpha: isSel ? 0.22 : 0.12),
+                                      border: Border.all(
+                                        color: isSel ? AppColors.forestGreen : AppColors.primary,
+                                        width: isSel ? 2 : 1,
+                                      ),
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      '${f['name']} (${f['type']})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.forestGreen,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFieldPropertiesCard(int idx) {
+    final f = _customFields[idx];
+    final type = f['type']?.toString() ?? 'text_field';
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceCardColor(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.tune_rounded, size: 18, color: AppColors.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Field Properties (${f['name']})',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline_rounded, color: AppColors.error, size: 20),
+                onPressed: () {
+                  setState(() {
+                    _customFields.removeAt(idx);
+                    _selectedCustomIndex = null;
+                  });
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextFormField(
+            key: ValueKey('name_$idx'),
+            initialValue: f['name']?.toString() ?? '',
+            decoration: const InputDecoration(labelText: 'Field Name', isDense: true),
+            onChanged: (v) => f['name'] = v,
+          ),
+          const SizedBox(height: 8),
+          TextFormField(
+            key: ValueKey('def_$idx'),
+            initialValue: f['defaultValue']?.toString() ?? '',
+            decoration: const InputDecoration(labelText: 'Default Value / Text', isDense: true),
+            onChanged: (v) => f['defaultValue'] = v,
+          ),
+          const SizedBox(height: 8),
+          TextFormField(
+            key: ValueKey('ph_$idx'),
+            initialValue: f['placeholder']?.toString() ?? '',
+            decoration: const InputDecoration(labelText: 'Placeholder / Label', isDense: true),
+            onChanged: (v) => f['placeholder'] = v,
+          ),
+          if (type == 'dropdown' || type == 'radio') ...[
+            const SizedBox(height: 8),
+            TextFormField(
+              key: ValueKey('opts_$idx'),
+              initialValue: ((f['options'] as List?) ?? []).join(', '),
+              decoration: const InputDecoration(
+                labelText: 'Options (comma-separated)',
+                isDense: true,
+              ),
+              onChanged: (v) {
+                f['options'] = v.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+              },
             ),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<int>(
+                  value: (f['page'] as int? ?? 1).clamp(1, _pageCount > 0 ? _pageCount : 1),
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Target Page', isDense: true),
+                  items: List.generate(_pageCount > 0 ? _pageCount : 1, (p) => p + 1)
+                      .map((p) => DropdownMenuItem(value: p, child: Text('Page $p')))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() {
+                        f['page'] = v;
+                        _currentPreviewPage = v;
+                      });
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: DropdownButtonFormField<double>(
+                  value: (f['fontSize'] as num?)?.toDouble() ?? 11.0,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Font Size', isDense: true),
+                  items: [9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0]
+                      .map((s) => DropdownMenuItem(value: s, child: Text('${s.toInt()} pt')))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => f['fontSize'] = v);
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Width: ${((f['nw'] as num) * 100).round()}%', style: const TextStyle(fontSize: 11)),
+                    Slider(
+                      value: (f['nw'] as num).toDouble(),
+                      min: 0.1,
+                      max: 0.9,
+                      onChanged: (v) => setState(() => f['nw'] = v),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Height: ${((f['nh'] as num) * 100).round()}%', style: const TextStyle(fontSize: 11)),
+                    Slider(
+                      value: (f['nh'] as num).toDouble(),
+                      min: 0.03,
+                      max: 0.35,
+                      onChanged: (v) => setState(() => f['nh'] = v),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          Wrap(
+            spacing: 8,
+            children: [
+              FilterChip(
+                label: const Text('Required', style: TextStyle(fontSize: 11)),
+                selected: f['required'] == true,
+                onSelected: (v) => setState(() => f['required'] = v),
+              ),
+              FilterChip(
+                label: const Text('Read Only', style: TextStyle(fontSize: 11)),
+                selected: f['readOnly'] == true,
+                onSelected: (v) => setState(() => f['readOnly'] = v),
+              ),
+              if (type == 'text_field')
+                FilterChip(
+                  label: const Text('Multiline', style: TextStyle(fontSize: 11)),
+                  selected: f['multiline'] == true,
+                  onSelected: (v) => setState(() => f['multiline'] = v),
+                ),
+            ],
           ),
           const SizedBox(height: 16),
           Row(

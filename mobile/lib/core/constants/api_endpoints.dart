@@ -43,6 +43,9 @@ class ApiEndpoints {
   static const String mergeDocuments = '/documents/merge';
   static String documentDetail(String id) => '/documents/$id';
   static String downloadDocument(String id) => '/documents/$id/download';
+  static String documentDownloadTicket(String id) => '/documents/$id/download-ticket';
+  static String officeSessionDownloadTicket(String sessionId) =>
+      '/office/sessions/$sessionId/download-ticket';
 
   // AI Document Assistant (Phase 2 & Phase 3)
   static const String aiConversations = '/ai/conversations';
@@ -104,6 +107,8 @@ class ApiEndpoints {
   // Smart Feature Recommendation Assistant & Agent (Phase 1 & Phase 2)
   static const String assistantChat = '/assistant/chat';
   static const String assistantUsage = '/assistant/usage';
+  static const String assistantUsageRelease = '/assistant/usage/release';
+  static const String assistantStatus = '/assistant/status';
   static const String assistantFeatures = '/assistant/features';
   static const String assistantConversations = '/assistant/conversations';
   static String assistantConversation(String id) => '/assistant/conversations/$id';

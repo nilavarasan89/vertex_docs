@@ -21,6 +21,9 @@ class _ChatHistoryScreenState extends State<ChatHistoryScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _selectedFilter = 'All'; // All, Documents, Images
   String _searchQuery = '';
+  bool _selectionMode = false;
+  bool _isDeleting = false;
+  final Set<String> _selectedIds = <String>{};
 
   @override
   void initState() {
@@ -175,21 +178,284 @@ class _ChatHistoryScreenState extends State<ChatHistoryScreen> {
       ),
     );
     if (confirmed == true && mounted) {
-      await context.read<AiAssistantProvider>().deleteConversation(conv.id);
+      setState(() => _isDeleting = true);
+      final res = await context.read<AiAssistantProvider>().deleteConversations([conv.id]);
+      if (!mounted) return;
+      setState(() {
+        _isDeleting = false;
+        _selectedIds.remove(conv.id);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.failedRemoteCount > 0
+                ? 'Deleted locally; cloud sync will retry.'
+                : 'Conversation deleted.',
+          ),
+        ),
+      );
+    }
+  }
+
+  void _enterSelectionMode([String? initialId]) {
+    setState(() {
+      _selectionMode = true;
+      if (initialId != null) {
+        _selectedIds.add(initialId);
+      }
+    });
+  }
+
+  void _exitSelectionMode() {
+    setState(() {
+      _selectionMode = false;
+      _selectedIds.clear();
+    });
+  }
+
+  void _toggleSelection(String id) {
+    setState(() {
+      if (_selectedIds.contains(id)) {
+        _selectedIds.remove(id);
+        if (_selectedIds.isEmpty) {
+          _selectionMode = false;
+        }
+      } else {
+        _selectedIds.add(id);
+      }
+    });
+  }
+
+  void _selectAllFiltered(List<AiConversationModel> filtered) {
+    setState(() {
+      _selectionMode = true;
+      _selectedIds.addAll(filtered.map((c) => c.id));
+    });
+  }
+
+  void _deselectAllFiltered(List<AiConversationModel> filtered) {
+    setState(() {
+      for (final c in filtered) {
+        _selectedIds.remove(c.id);
+      }
+    });
+  }
+
+  Future<void> _confirmAndDeleteSelected() async {
+    if (_selectedIds.isEmpty || _isDeleting) return;
+    final count = _selectedIds.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete $count Conversation${count == 1 ? '' : 's'}?'),
+        content: Text(
+          'Permanently delete $count selected conversation${count == 1 ? '' : 's'}? '
+          'Original Local Vault documents will NOT be deleted.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+            ),
+            child: Text('Delete ($count)'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _isDeleting = true);
+    try {
+      final res = await context
+          .read<AiAssistantProvider>()
+          .deleteConversations(_selectedIds.toList());
+      if (!mounted) return;
+      setState(() {
+        _isDeleting = false;
+        _selectedIds.clear();
+        _selectionMode = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.failedRemoteCount > 0
+                ? 'Deleted ${res.deletedCount} conversation(s) locally (${res.failedRemoteCount} cloud sync pending).'
+                : 'Deleted ${res.deletedCount} conversation(s).',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isDeleting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.red.shade700,
+          content: Text('Failed to delete conversations: $e'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmAndDeleteAll(int totalCount) async {
+    if (totalCount == 0 || _isDeleting) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete All Conversations?'),
+        content: Text(
+          'Permanently delete all $totalCount conversation${totalCount == 1 ? '' : 's'} '
+          'from your entire chat history? Original Local Vault documents will NOT be affected.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete All'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _isDeleting = true);
+    try {
+      final res = await context.read<AiAssistantProvider>().clearAllConversations();
+      if (!mounted) return;
+      setState(() {
+        _isDeleting = false;
+        _selectedIds.clear();
+        _selectionMode = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.failedRemoteCount > 0
+                ? 'Cleared ${res.deletedCount} conversation(s) locally (${res.failedRemoteCount} cloud sync pending).'
+                : 'All conversations deleted.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isDeleting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.red.shade700,
+          content: Text('Failed to clear chat history: $e'),
+        ),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<AiAssistantProvider>();
-    final filtered = _filter(provider.conversations);
+    final allConversations = provider.conversations;
+    final filtered = _filter(allConversations);
     final grouped = _groupByDate(filtered);
+    final isFiltered = _selectedFilter != 'All' || _searchQuery.trim().isNotEmpty;
+    final allFilteredSelected = filtered.isNotEmpty &&
+        filtered.every((c) => _selectedIds.contains(c.id));
 
     return Scaffold(
       backgroundColor: AiAgentTheme.background(context),
-      appBar: const VertexChatbotAppBar(title: 'Chat History'),
+      appBar: _selectionMode
+          ? AppBar(
+              backgroundColor: AiAgentTheme.appBarGreen(context),
+              foregroundColor: Colors.white,
+              leading: IconButton(
+                icon: const Icon(Icons.close_rounded),
+                tooltip: 'Cancel selection',
+                onPressed: _isDeleting ? null : _exitSelectionMode,
+              ),
+              title: Text(
+                '${_selectedIds.length} Selected',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: _isDeleting || filtered.isEmpty
+                      ? null
+                      : () => allFilteredSelected
+                          ? _deselectAllFiltered(filtered)
+                          : _selectAllFiltered(filtered),
+                  child: Text(
+                    allFilteredSelected
+                        ? 'Deselect All'
+                        : (isFiltered ? 'Select Filtered (${filtered.length})' : 'Select All'),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  tooltip: 'Delete Selected',
+                  onPressed: (_selectedIds.isEmpty || _isDeleting)
+                      ? null
+                      : _confirmAndDeleteSelected,
+                ),
+              ],
+            )
+          : VertexChatbotAppBar(
+              title: 'Chat History',
+              actions: [
+                if (allConversations.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.checklist_rounded, color: Colors.white),
+                    tooltip: 'Select conversations',
+                    onPressed: _isDeleting ? null : () => _enterSelectionMode(),
+                  ),
+                if (allConversations.isNotEmpty)
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
+                    onSelected: (val) {
+                      if (val == 'select_all') {
+                        _selectAllFiltered(filtered);
+                      } else if (val == 'delete_all') {
+                        _confirmAndDeleteAll(allConversations.length);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'select_all',
+                        child: Text(
+                          isFiltered
+                              ? 'Select Filtered (${filtered.length})'
+                              : 'Select All (${allConversations.length})',
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'delete_all',
+                        child: Text(
+                          'Delete All Conversations (${allConversations.length})',
+                          style: const TextStyle(color: Colors.red),
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
       body: Column(
         children: [
+          if (_isDeleting)
+            const LinearProgressIndicator(
+              minHeight: 3,
+              color: AiAgentTheme.primaryGreen,
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: TextField(
@@ -342,33 +608,49 @@ class _ChatHistoryScreenState extends State<ChatHistoryScreen> {
         ? Icons.image_outlined
         : (isDoc ? Icons.description_outlined : Icons.chat_bubble_outline_rounded);
 
+    final isSelected = _selectedIds.contains(conv.id);
+
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        color: AiAgentTheme.cardSurface(context),
+        color: isSelected
+            ? AiAgentTheme.primaryActionGreen(context).withValues(alpha: 0.08)
+            : AiAgentTheme.cardSurface(context),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AiAgentTheme.border(context)),
+        border: Border.all(
+          color: isSelected
+              ? AiAgentTheme.primaryActionGreen(context)
+              : AiAgentTheme.border(context),
+          width: isSelected ? 1.5 : 1,
+        ),
         boxShadow: AiAgentTheme.softShadow(context),
       ),
       child: Material(
         type: MaterialType.transparency,
         child: ListTile(
-        onTap: () => _reopenChat(conv),
+        onTap: () => _selectionMode ? _toggleSelection(conv.id) : _reopenChat(conv),
+        onLongPress: () => _selectionMode ? _toggleSelection(conv.id) : _enterSelectionMode(conv.id),
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark
-                ? AiAgentTheme.chipBgDark
-                : AiAgentTheme.chipBgLight,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(
-            icon,
-            color: AiAgentTheme.primaryActionGreen(context),
-            size: 20,
-          ),
-        ),
+        leading: _selectionMode
+            ? Checkbox(
+                value: isSelected,
+                activeColor: AiAgentTheme.primaryActionGreen(context),
+                onChanged: _isDeleting ? null : (_) => _toggleSelection(conv.id),
+              )
+            : Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? AiAgentTheme.chipBgDark
+                      : AiAgentTheme.chipBgLight,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  icon,
+                  color: AiAgentTheme.primaryActionGreen(context),
+                  size: 20,
+                ),
+              ),
         title: Text(
           conv.title,
           maxLines: 1,

@@ -32,6 +32,18 @@ android {
         versionName = flutter.versionName
     }
 
+    flavorDimensions += "env"
+    productFlavors {
+        create("prod") {
+            dimension = "env"
+        }
+        create("staging") {
+            dimension = "env"
+            applicationIdSuffix = ".testing"
+            versionNameSuffix = "-testing"
+        }
+    }
+
     signingConfigs {
         create("release") {
             if (keystorePropertiesFile.exists()) {
@@ -61,6 +73,7 @@ android {
             )
         }
         debug {
+            applicationIdSuffix = ".debug"
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {

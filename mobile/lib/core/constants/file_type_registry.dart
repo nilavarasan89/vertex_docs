@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 
 /// Centralized File Type and MIME Type Registry for JM Doxs
@@ -136,6 +139,94 @@ class FileTypeRegistry {
       isViewableInApp: false,
       icon: Icons.archive_rounded,
     ),
+    'odt': FileTypeInfo(
+      extension: 'odt',
+      mimeType: 'application/vnd.oasis.opendocument.text',
+      displayName: 'OpenDocument Text',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.description_rounded,
+    ),
+    'ods': FileTypeInfo(
+      extension: 'ods',
+      mimeType: 'application/vnd.oasis.opendocument.spreadsheet',
+      displayName: 'OpenDocument Spreadsheet',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.table_chart_rounded,
+    ),
+    'odp': FileTypeInfo(
+      extension: 'odp',
+      mimeType: 'application/vnd.oasis.opendocument.presentation',
+      displayName: 'OpenDocument Presentation',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.slideshow_rounded,
+    ),
+    'md': FileTypeInfo(
+      extension: 'md',
+      mimeType: 'text/markdown',
+      displayName: 'Markdown',
+      isEditableInApp: false,
+      isViewableInApp: true,
+      icon: Icons.article_rounded,
+    ),
+    'html': FileTypeInfo(
+      extension: 'html',
+      mimeType: 'text/html',
+      displayName: 'HTML Document',
+      isEditableInApp: true,
+      isViewableInApp: true,
+      icon: Icons.code_rounded,
+    ),
+    'htm': FileTypeInfo(
+      extension: 'htm',
+      mimeType: 'text/html',
+      displayName: 'HTML Document',
+      isEditableInApp: true,
+      isViewableInApp: true,
+      icon: Icons.code_rounded,
+    ),
+    'rtf': FileTypeInfo(
+      extension: 'rtf',
+      mimeType: 'application/rtf',
+      displayName: 'Rich Text Format',
+      isEditableInApp: false,
+      isViewableInApp: true,
+      icon: Icons.description_rounded,
+    ),
+    'hwp': FileTypeInfo(
+      extension: 'hwp',
+      mimeType: 'application/x-hwp',
+      displayName: 'Hancom Word (HWP)',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.description_rounded,
+    ),
+    'hwpx': FileTypeInfo(
+      extension: 'hwpx',
+      mimeType: 'application/hwp+zip',
+      displayName: 'Hancom Word (HWPX)',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.description_rounded,
+    ),
+    'pages': FileTypeInfo(
+      extension: 'pages',
+      mimeType: 'application/vnd.apple.pages',
+      displayName: 'Apple Pages Document',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.article_rounded,
+    ),
+    'epub': FileTypeInfo(
+      extension: 'epub',
+      mimeType: 'application/epub+zip',
+      displayName: 'EPUB eBook',
+      isEditableInApp: false,
+      isViewableInApp: false,
+      icon: Icons.menu_book_rounded,
+    ),
   };
 
   /// Extracts the lower-case file extension from a path or file name.
@@ -189,4 +280,169 @@ class FileTypeRegistry {
 
   /// Checks if file is an Archive (ZIP)
   static bool isArchive(String pathOrExt) => extractExtension(pathOrExt) == 'zip';
+
+  /// Checks if file is an HTML document (HTML/HTM)
+  static bool isHtml(String pathOrExt) {
+    final ext = extractExtension(pathOrExt);
+    return ext == 'html' || ext == 'htm';
+  }
+
+  /// Detects the genuine file extension from magic bytes and internal ZIP/OpenDocument
+  /// structure (handles Android files with missing extensions or generic MIME types).
+  static String? detectExtensionFromBytes(List<int> bytes) {
+    if (bytes.length >= 5 &&
+        bytes[0] == 0x25 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x44 &&
+        bytes[3] == 0x46 &&
+        bytes[4] == 0x2D) {
+      return 'pdf';
+    }
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'png';
+    }
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return 'jpg';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'webp';
+    }
+    // ZIP / OpenDocument / OOXML / EPUB container (PK\x03\x04 or empty ZIP PK\x05\x06)
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        ((bytes[2] == 0x03 && bytes[3] == 0x04) ||
+            (bytes[2] == 0x05 && bytes[3] == 0x06))) {
+      try {
+        final archive = ZipDecoder().decodeBytes(bytes);
+        final names = <String>{};
+        String? mimetypeText;
+        String? contentXmlSample;
+        for (final entry in archive) {
+          final lowerName = entry.name.toLowerCase();
+          names.add(lowerName);
+          if (lowerName == 'mimetype' && entry.isFile) {
+            final content = entry.content;
+            mimetypeText = utf8.decode(content, allowMalformed: true).trim().toLowerCase();
+          } else if (lowerName == 'content.xml' && entry.isFile && contentXmlSample == null) {
+            final content = entry.content;
+            final slice = content.length > 2048 ? content.sublist(0, 2048) : content;
+            contentXmlSample = utf8.decode(slice, allowMalformed: true).toLowerCase();
+          }
+        }
+
+        if (mimetypeText == 'application/vnd.oasis.opendocument.text') return 'odt';
+        if (mimetypeText == 'application/vnd.oasis.opendocument.spreadsheet') return 'ods';
+        if (mimetypeText == 'application/vnd.oasis.opendocument.presentation') return 'odp';
+        if (mimetypeText == 'application/epub+zip') return 'epub';
+        if (mimetypeText == 'application/hwp+zip') return 'hwpx';
+        if (names.contains('contents/header.xml') || names.contains('contents/section0.xml')) return 'hwpx';
+        if (names.contains('index/document.iwa') ||
+            names.contains('index.xml') ||
+            names.contains('quicklook/preview.pdf')) {
+          return 'pages';
+        }
+        if (names.contains('word/document.xml')) return 'docx';
+        if (names.contains('xl/workbook.xml')) return 'xlsx';
+        if (names.contains('ppt/presentation.xml')) return 'pptx';
+        if (contentXmlSample != null) {
+          if (contentXmlSample.contains('<office:text')) return 'odt';
+          if (contentXmlSample.contains('<office:spreadsheet')) return 'ods';
+          if (contentXmlSample.contains('<office:presentation')) return 'odp';
+        }
+        return 'zip';
+      } catch (_) {
+        // Corrupted ZIP container
+        return null;
+      }
+    }
+
+    // OLE2 Compound Document (legacy .hwp vs .doc/.xls/.ppt)
+    if (bytes.length >= 8 &&
+        bytes[0] == 0xD0 &&
+        bytes[1] == 0xCF &&
+        bytes[2] == 0x11 &&
+        bytes[3] == 0xE0 &&
+        bytes[4] == 0xA1 &&
+        bytes[5] == 0xB1 &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0xE1) {
+      final slice = bytes.length > 65536 ? bytes.sublist(0, 65536) : bytes;
+      final latin = String.fromCharCodes(slice.where((b) => b != 0));
+      if (latin.contains('HwpSummaryInformation') ||
+          latin.contains('FileHeader') && latin.contains('BodyText')) {
+        return 'hwp';
+      }
+      if (latin.contains('WordDocument')) return 'doc';
+      if (latin.contains('Workbook')) return 'xls';
+      if (latin.contains('PowerPoint Document')) return 'ppt';
+      return 'hwp';
+    }
+
+    // RTF / HTML / CSV / Plain TXT detection (for extensionless Android SAF files)
+    final sampleLen = bytes.length > 8192 ? 8192 : bytes.length;
+    if (sampleLen > 0) {
+      final sample = bytes.sublist(0, sampleLen);
+      final hasNull = sample.any((b) => b == 0);
+      if (!hasNull) {
+        final rawText = utf8
+            .decode(sample, allowMalformed: true)
+            .replaceFirst('\uFEFF', '');
+        final text = rawText.trimLeft().toLowerCase();
+        if (text.startsWith(r'{\rtf')) {
+          return 'rtf';
+        }
+        if (text.startsWith('<!doctype html') ||
+            text.startsWith('<html') ||
+            text.contains('<html') ||
+            (text.contains('<head') && text.contains('</head>')) ||
+            (text.contains('<body') && text.contains('</body>')) ||
+            (RegExp(r'<(h[1-6]|p|div|table|section|article|ul|ol)\b').hasMatch(text) &&
+                RegExp(r'</(h[1-6]|p|div|table|section|article|ul|ol)>').hasMatch(text))) {
+          return 'html';
+        }
+        final lines = rawText
+            .split(RegExp(r'\r?\n'))
+            .where((l) => l.trim().isNotEmpty)
+            .take(5)
+            .toList();
+        if (lines.length >= 2) {
+          final commaCounts = lines.map((l) => ','.allMatches(l).length).toList();
+          if (commaCounts.first >= 1 && commaCounts.every((c) => c == commaCounts.first)) {
+            return 'csv';
+          }
+        }
+        return 'txt';
+      }
+    }
+    return null;
+  }
+
+  /// Reads up to 50 MB from [file] and detects its genuine format from contents.
+  static Future<String?> detectExtensionFromFile(File file) async {
+    try {
+      if (!file.existsSync()) return null;
+      final len = await file.length();
+      if (len <= 0 || len > 50 * 1024 * 1024) return null;
+      final bytes = await file.readAsBytes();
+      return detectExtensionFromBytes(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
 }

@@ -32,7 +32,7 @@ class ApiClient {
   /// Does not modify stored preferences or require authentication.
   static Future<http.Response> checkHealthDirect({
     String? baseUrl,
-    Duration timeout = const Duration(seconds: 5),
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     final base = baseUrl != null && baseUrl.trim().isNotEmpty
         ? ApiConfig.normalizeUrl(baseUrl)
@@ -212,7 +212,12 @@ class ApiClient {
         requiresAuth: requiresAuth,
         extraHeaders: headers,
       );
-      final timeoutDuration = const Duration(seconds: 45);
+      final timeoutDuration =
+          path.contains('/ollama/') ||
+                  path.contains('/assistant/') ||
+                  path.contains('/pdf/')
+          ? const Duration(seconds: 90)
+          : const Duration(seconds: 45);
       final response = await _client
           .get(Uri.parse(resolvedUrl), headers: finalHeaders)
           .timeout(timeoutDuration);
@@ -255,8 +260,11 @@ class ApiClient {
           ? (body is String ? body : jsonEncode(body))
           : null;
       final timeoutDuration =
-          path.contains('/ollama/') || path.contains('/assistant/')
-          ? const Duration(seconds: 60)
+          path.contains('/ollama/') ||
+                  path.contains('/assistant/') ||
+                  path.contains('/pdf/') ||
+                  path.contains('/ai/')
+          ? const Duration(seconds: 120)
           : const Duration(seconds: 45);
       final response = await _client
           .post(
@@ -465,7 +473,7 @@ class ApiClient {
         }
 
         final streamed = await request.send().timeout(
-          const Duration(seconds: 45),
+          const Duration(seconds: 120),
         );
         return await http.Response.fromStream(streamed);
       }
@@ -496,7 +504,7 @@ class ApiClient {
       final headers = await _getHeaders(requiresAuth: requiresAuth);
       final response = await _client
           .get(Uri.parse(resolvedUrl), headers: headers)
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 90));
 
       if (response.statusCode == 401 && requiresAuth) {
         final refreshed = await _attemptTokenRefresh();
@@ -504,7 +512,7 @@ class ApiClient {
           final retriedHeaders = await _getHeaders(requiresAuth: true);
           final retryResponse = await _client
               .get(Uri.parse(resolvedUrl), headers: retriedHeaders)
-              .timeout(const Duration(seconds: 30));
+              .timeout(const Duration(seconds: 90));
           if (retryResponse.statusCode >= 200 &&
               retryResponse.statusCode < 300) {
             return retryResponse.bodyBytes;
@@ -555,12 +563,21 @@ class ApiClient {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'refreshToken': refreshToken}),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final newAccess = data['accessToken']?.toString();
-        final newRefresh = data['refreshToken']?.toString();
+        final decoded = jsonDecode(response.body);
+        final Map<String, dynamic>? payload = decoded is Map<String, dynamic>
+            ? (decoded['data'] is Map<String, dynamic>
+                ? decoded['data'] as Map<String, dynamic>
+                : decoded)
+            : (decoded is Map
+                ? Map<String, dynamic>.from(
+                    decoded['data'] is Map ? decoded['data'] as Map : decoded,
+                  )
+                : null);
+        final newAccess = payload?['accessToken']?.toString();
+        final newRefresh = payload?['refreshToken']?.toString();
         if (newAccess != null &&
             newAccess.isNotEmpty &&
             newRefresh != null &&
@@ -573,13 +590,17 @@ class ApiClient {
         }
       }
 
-      // Refresh failed or token revoked
-      await TokenStorage.clearTokens();
-      onAuthenticationLost?.call();
+      // Clear stored session only on explicit auth rejection or invalid 200 payload.
+      // Preserve tokens on transient 5xx responses so temporary server restarts do not log users out.
+      if (response.statusCode == 401 ||
+          response.statusCode == 403 ||
+          response.statusCode == 200) {
+        await TokenStorage.clearTokens();
+        onAuthenticationLost?.call();
+      }
       return false;
     } catch (_) {
-      await TokenStorage.clearTokens();
-      onAuthenticationLost?.call();
+      // Transient network or timeout errors must not destroy valid stored tokens.
       return false;
     }
   }

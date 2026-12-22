@@ -96,7 +96,7 @@ EMBEDDING_PROVIDER=ollama
 OLLAMA_EMBEDDING_MODEL=all-minilm
 
 # Preserved OpenAI Configuration (Switchable without code changes)
-OPENAI_API_KEY=sk-proj-REDACTED
+OPENAI_API_KEY=your-openai-api-key
 OPENAI_CHAT_MODEL=gpt-4o-mini
 OPENAI_EMBEDDING_MODEL=text-embedding-3-small
 ```

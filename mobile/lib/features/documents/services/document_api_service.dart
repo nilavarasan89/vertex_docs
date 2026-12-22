@@ -266,18 +266,21 @@ class DocumentApiService {
       fields: fields.isNotEmpty ? fields : null,
     );
 
-    if (response is Map && response.containsKey('document')) {
-      final docMap = response['document'] as Map<String, dynamic>;
-      final document = DocumentModel.fromJson(docMap);
-      final totalPages =
-          docMap['totalPages'] is int ? docMap['totalPages'] as int : 0;
-      final downloadUrl = docMap['downloadUrl']?.toString();
+    if (response is Map && (response.containsKey('document') || response.containsKey('fileBase64'))) {
+      final rawDoc = response['document'];
+      final docMap = rawDoc is Map ? Map<String, dynamic>.from(rawDoc) : null;
+      final document = docMap != null ? DocumentModel.fromJson(docMap) : null;
+      final totalPages = (response['totalPages'] as int?) ??
+          (docMap?['totalPages'] is int ? docMap!['totalPages'] as int : 0);
+      final downloadUrl = docMap?['downloadUrl']?.toString();
 
       return {
         'message':
             response['message']?.toString() ??
             'Documents merged successfully',
         'document': document,
+        'fileBase64': response['fileBase64'],
+        'fileName': response['fileName'],
         'totalPages': totalPages,
         'downloadUrl': downloadUrl,
       };
@@ -305,6 +308,41 @@ class DocumentApiService {
       }
       rethrow;
     }
+  }
+
+  /// Requests a short-lived single-use download ticket bound to this user & document.
+  static Future<Map<String, dynamic>> requestDownloadTicket(
+    String documentId,
+  ) async {
+    final response = await ApiClient.post(
+      ApiEndpoints.documentDownloadTicket(documentId),
+    );
+    if (response is Map<String, dynamic> && response['ticket'] is String) {
+      return response;
+    }
+    throw Exception('Failed to issue single-use download ticket.');
+  }
+
+  /// Resolves a full ticketed download URL without placing JWTs in query parameters.
+  static Future<String> getTicketedDownloadUrl(String documentId) async {
+    final issued = await requestDownloadTicket(documentId);
+    final downloadPath = issued['downloadUrl']?.toString();
+    if (downloadPath == null || downloadPath.isEmpty) {
+      throw Exception('Download ticket URL missing from server response.');
+    }
+    if (downloadPath.startsWith('http://') ||
+        downloadPath.startsWith('https://')) {
+      return downloadPath;
+    }
+    final baseUrl = await PreferenceStorage.getBaseUrl();
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    var cleanPath = downloadPath.startsWith('/') ? downloadPath : '/$downloadPath';
+    if (cleanBase.endsWith('/api') && cleanPath.startsWith('/api/')) {
+      cleanPath = cleanPath.substring(4);
+    }
+    return '$cleanBase$cleanPath';
   }
 
   /// Securely downloads document bytes from the backend and writes to local file path.

@@ -9,16 +9,29 @@ class CloudAiConsentDialog extends StatelessWidget {
     this.documentTitle,
   });
 
+  static Future<bool>? _activeDialogFuture;
+
   static Future<bool> show(
     BuildContext context, {
     String? documentTitle,
   }) async {
-    final result = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => CloudAiConsentDialog(documentTitle: documentTitle),
-    );
-    return result ?? false;
+    if (_activeDialogFuture != null) {
+      return _activeDialogFuture!;
+    }
+    final future = () async {
+      try {
+        final result = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => CloudAiConsentDialog(documentTitle: documentTitle),
+        );
+        return result ?? false;
+      } finally {
+        _activeDialogFuture = null;
+      }
+    }();
+    _activeDialogFuture = future;
+    return future;
   }
 
   @override

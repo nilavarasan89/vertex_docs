@@ -92,6 +92,8 @@ class OcrRequest(BaseModel):
     document_id: str
     force_ocr: bool = False
     language: str = "eng+tam"
+    file_base64: Optional[str] = None
+    file_name: Optional[str] = None
 
 
 class OcrResponse(BaseModel):

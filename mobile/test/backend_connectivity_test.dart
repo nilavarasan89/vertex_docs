@@ -30,8 +30,10 @@ void main() {
 
   group('Phase 5: API URL Configuration and Mode Detection', () {
     test('Production Render mode produces correct URL and detects mode', () {
-      expect(ApiConfig.productionDefaultUrl, 'https://vertex-docs-mobile-app-development.onrender.com/api');
-      expect(ApiConfig.detectMode('https://vertex-docs-mobile-app-development.onrender.com/api'), ConnectionMode.production);
+      expect(ApiConfig.productionDefaultUrl, 'https://vertex-backend-wpyc.onrender.com/api');
+      expect(ApiConfig.stagingDefaultUrl, 'https://vertex-docs-mobile-app-development-51b6.onrender.com/api');
+      expect(ApiConfig.detectMode('https://vertex-backend-wpyc.onrender.com/api'), ConnectionMode.production);
+      expect(ApiConfig.detectMode('https://vertex-docs-mobile-app-development-51b6.onrender.com/api'), ConnectionMode.production);
     });
 
     test('USB mode produces correct URL', () {

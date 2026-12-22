@@ -1,13 +1,32 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
+import 'package:vertexdoxs/core/storage/local_storage_service.dart';
+import 'package:vertexdoxs/core/storage/preference_storage.dart';
 import 'package:vertexdoxs/core/theme/app_theme.dart';
 import 'package:vertexdoxs/features/documents/providers/document_provider.dart';
+import 'package:vertexdoxs/features/pdf_intelligence/services/local_ai_history_service.dart';
 import 'package:vertexdoxs/features/pdf_tools/screens/organize_pdf_screen.dart';
 import 'package:vertexdoxs/features/pdf_tools/services/local_pdf_service.dart';
 import 'package:vertexdoxs/features/pdf_tools/services/organize_pdf_engine.dart';
+
+class _FakePathProvider extends Fake
+    with MockPlatformInterfaceMixin
+    implements PathProviderPlatform {
+  final String rootPath;
+  _FakePathProvider(this.rootPath);
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => rootPath;
+
+  @override
+  Future<String?> getTemporaryPath() async => rootPath;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -17,7 +36,11 @@ void main() {
   late File samplePdfB;
 
   setUpAll(() async {
+    SharedPreferences.setMockInitialValues({});
+    PreferenceStorage.resetForTesting();
+    LocalStorageService.setActiveUserId('test_user_organize');
     tempDir = await Directory.systemTemp.createTemp('organize_pdf_test_');
+    PathProviderPlatform.instance = _FakePathProvider(tempDir.path);
 
     // Create Sample PDF A (3 pages with text)
     final docA = sf.PdfDocument();
@@ -51,6 +74,7 @@ void main() {
   });
 
   tearDownAll(() async {
+    LocalStorageService.setActiveUserId(null);
     try {
       if (await tempDir.exists()) {
         await tempDir.delete(recursive: true);
@@ -339,6 +363,58 @@ void main() {
 
       expect(firstPage, contains('Large Doc Page 20'));
       expect(lastPage, contains('Large Doc Page 1'));
+    });
+
+    test('9. Local Vault storage & AI Document History persistence and user isolation', () async {
+      final items = [
+        OrganizePageItem(originalPageIndex: 2, sourceFile: samplePdf),
+        OrganizePageItem(originalPageIndex: 0, sourceFile: samplePdf, rotation: 90),
+      ];
+
+      final result = await OrganizePdfEngine.process(
+        file: samplePdf,
+        pages: items,
+        outputTitle: 'history_verified_organized',
+      );
+
+      final outPath = result.document.storagePath!;
+      final outFile = File(outPath);
+      expect(outFile.existsSync(), isTrue);
+      expect(outPath, contains('vault_documents'));
+      expect(outPath, contains('test_user_organize'));
+      expect(result.document.fileSizeBytes, equals(outFile.lengthSync()));
+
+      await LocalAiHistoryService.recordOperation(
+        toolId: 'pdf_organize',
+        toolName: 'Organize PDF',
+        originalFileName: 'sample_a.pdf',
+        generatedFileName: result.document.fileName,
+        outputFilePath: outPath,
+        fileSizeBytes: result.document.fileSizeBytes,
+        textPreview: 'Reorganized PDF with ${result.pageCount} pages saved to Local Vault.',
+        storageTarget: 'Local Vault',
+        userId: 'test_user_organize',
+      );
+
+      final history = await LocalAiHistoryService.getHistory(
+        userId: 'test_user_organize',
+      );
+      expect(history, isNotEmpty);
+      final latest = history.first;
+      expect(latest.metadata['toolId'], equals('pdf_organize'));
+      expect(latest.metadata['toolName'], equals('Organize PDF'));
+      expect(latest.metadata['originalFileName'], equals('sample_a.pdf'));
+      expect(latest.metadata['generatedFileName'], equals(result.document.fileName));
+      expect(latest.metadata['outputFilePath'], equals(outPath));
+      expect(latest.metadata['fileSizeBytes'], equals(result.document.fileSizeBytes));
+      expect(latest.metadata['storageLocation'], equals('Local Vault'));
+      expect(File(latest.metadata['outputFilePath'] as String).existsSync(), isTrue);
+
+      // Verify user isolation
+      final otherUserHistory = await LocalAiHistoryService.getHistory(
+        userId: 'other_user_isolated',
+      );
+      expect(otherUserHistory, isEmpty);
     });
   });
 

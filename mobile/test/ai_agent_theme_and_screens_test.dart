@@ -6,7 +6,7 @@ import 'package:vertexdoxs/core/theme/ai_agent_theme.dart';
 import 'package:vertexdoxs/features/ai_assistant/models/ai_message_model.dart';
 import 'package:vertexdoxs/features/ai_assistant/providers/ai_assistant_provider.dart';
 import 'package:vertexdoxs/features/ai_assistant/screens/vertex_ai_dashboard_screen.dart';
-import 'package:vertexdoxs/features/ai_assistant/widgets/ai_agent_header.dart';
+import 'package:vertexdoxs/features/ai_assistant/widgets/vertex_chatbot_app_bar.dart';
 import 'package:vertexdoxs/features/ai_assistant/widgets/chat_bubble.dart';
 import 'package:vertexdoxs/features/auth/providers/auth_provider.dart';
 import 'package:vertexdoxs/features/documents/providers/document_provider.dart';
@@ -75,15 +75,17 @@ void main() {
       await tester.pumpAndSettle();
 
       // Header checks
-      expect(find.byType(AiAgentHeader), findsOneWidget);
-      expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
-      expect(find.text('Vertex Docs AI'), findsAtLeastNWidgets(1));
-      expect(find.text('AI AGENT'), findsOneWidget);
-      expect(find.byIcon(Icons.notifications_outlined), findsOneWidget);
+      expect(find.byType(VertexChatbotAppBar), findsOneWidget);
+      expect(find.byIcon(Icons.more_vert_rounded), findsAtLeastNWidgets(1));
+      expect(find.text('VertexAI'), findsAtLeastNWidgets(1));
+      expect(find.byIcon(Icons.notifications_none_rounded), findsOneWidget);
 
       // Hero checks
-      expect(find.text('JM Vertex Docs AI'), findsAtLeastNWidgets(1));
-      expect(find.text('Intelligent document assistant'), findsOneWidget);
+      expect(find.text('AI Chatbot'), findsAtLeastNWidgets(1));
+      expect(
+        find.text('Your intelligent document\nand image assistant'),
+        findsOneWidget,
+      );
 
       // Quick access tools checks (6 cards in 3 columns)
       expect(find.text('Convert PDF'), findsOneWidget);
@@ -166,11 +168,11 @@ void main() {
       expect(find.text('Generating output'), findsOneWidget);
 
       // Completed output card checks
-      expect(find.text('Conversion completed'), findsOneWidget);
-      expect(find.text('Financial_Report_Q3.docx'), findsOneWidget);
-      expect(find.textContaining('Word Document'), findsOneWidget);
-      expect(find.text('Open File'), findsOneWidget);
-      expect(find.text('Download'), findsOneWidget);
+      expect(find.text('Conversion successful'), findsOneWidget);
+      expect(find.text('Financial_Report_Q3.docx'), findsAtLeastNWidgets(1));
+      expect(find.textContaining('1.0 MB'), findsAtLeastNWidgets(1));
+      expect(find.text('View File'), findsOneWidget);
+      expect(find.text('Download Word'), findsOneWidget);
       expect(find.text('Share'), findsOneWidget);
     });
 
@@ -214,8 +216,7 @@ void main() {
 
       expect(find.text('Summarize the legal liabilities in this agreement.'), findsOneWidget);
       expect(find.text('Here are the key liabilities identified in Section 8.'), findsOneWidget);
-      expect(find.text('Vertex Docs AI'), findsOneWidget);
-      expect(find.text('qwen3:1.7b'), findsOneWidget);
+      expect(find.text('VertexAI'), findsOneWidget);
     });
   });
 }

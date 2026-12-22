@@ -29,7 +29,9 @@ class Settings(BaseModel):
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", os.getenv("NODE_ENV", "development"))
     INTERNAL_SERVICE_SECRET: str = os.getenv("INTERNAL_SERVICE_SECRET", "")
     OPENAI_API_KEY: Optional[str] = os.getenv("OPENAI_API_KEY")
-    AI_PROVIDER: str = os.getenv("AI_PROVIDER", "ollama").lower()  # "openai" | "ollama" | "local"
+    GEMINI_API_KEY: Optional[str] = os.getenv("GEMINI_API_KEY")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    AI_PROVIDER: str = os.getenv("AI_PROVIDER", "ollama").lower()  # "gemini" | "openai" | "ollama" | "local"
     EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "ollama").lower()  # "openai" | "ollama" | "local" | "minilm"
     OLLAMA_BASE_URL: str = os.getenv(
         "OLLAMA_BASE_URL", os.getenv("LOCAL_LLM_BASE_URL", "http://localhost:11434")
@@ -54,6 +56,14 @@ class Settings(BaseModel):
         return bool(self.OPENAI_API_KEY and len(self.OPENAI_API_KEY.strip()) > 0)
 
     @property
+    def has_gemini(self) -> bool:
+        return bool(self.GEMINI_API_KEY and len(self.GEMINI_API_KEY.strip()) > 0)
+
+    @property
+    def is_gemini_ai(self) -> bool:
+        return self.AI_PROVIDER == "gemini" and self.has_gemini
+
+    @property
     def is_openai_ai(self) -> bool:
         return self.AI_PROVIDER == "openai" and self.has_openai
 
@@ -63,7 +73,11 @@ class Settings(BaseModel):
 
     @property
     def is_local_ai(self) -> bool:
-        return self.AI_PROVIDER == "local" or (self.AI_PROVIDER == "openai" and not self.has_openai)
+        return (
+            self.AI_PROVIDER == "local"
+            or (self.AI_PROVIDER == "openai" and not self.has_openai)
+            or (self.AI_PROVIDER == "gemini" and not self.has_gemini)
+        )
 
     @property
     def is_openai_embedding(self) -> bool:
@@ -83,6 +97,8 @@ class Settings(BaseModel):
 
     @property
     def active_chat_model(self) -> str:
+        if self.is_gemini_ai:
+            return self.GEMINI_MODEL
         if self.is_openai_ai:
             return self.CHAT_MODEL
         if self.is_ollama_ai:

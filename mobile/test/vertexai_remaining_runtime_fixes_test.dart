@@ -203,7 +203,8 @@ void main() {
       expect(FileTypeRegistry.detectExtensionFromBytes(odsBytes), 'ods');
       expect(FileTypeRegistry.detectExtensionFromBytes(odpBytes), 'odp');
       expect(FileTypeRegistry.detectExtensionFromBytes(zipBytes), 'zip');
-      expect(FileTypeRegistry.detectExtensionFromBytes(utf8.encode('corrupted bytes')), isNull);
+      expect(FileTypeRegistry.detectExtensionFromBytes(utf8.encode('plain text sample')), 'txt');
+      expect(FileTypeRegistry.detectExtensionFromBytes(const [0x00, 0x01, 0x02, 0xFF, 0xFE, 0x99]), isNull);
 
       final extensionlessZip = File('${tempDir.path}/picked_12345');
       await extensionlessZip.writeAsBytes(zipBytes, flush: true);
@@ -347,9 +348,20 @@ void main() {
 
     test('Does not claim targetMet or reduction when unchanged original cannot be compressed further', () async {
       final tiny = await _createTextPdf(tempDir, 'already_min.pdf', ['Minimal text']);
-      final res = await AiToolOrchestrator.executeTool(
+      final firstPass = await AiToolOrchestrator.executeTool(
         toolId: 'pdf_compress',
         inputFile: tiny,
+        params: const {
+          'confirmed': true,
+          'targetSizeBytes': 100, // Impossible 100 bytes
+        },
+      );
+      expect(firstPass.targetMet, isFalse);
+
+      final secondPassInput = File(firstPass.outputFilePath!);
+      final res = await AiToolOrchestrator.executeTool(
+        toolId: 'pdf_compress',
+        inputFile: secondPassInput,
         params: const {
           'confirmed': true,
           'targetSizeBytes': 100, // Impossible 100 bytes

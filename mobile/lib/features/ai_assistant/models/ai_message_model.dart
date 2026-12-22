@@ -20,6 +20,7 @@ class AiMessageModel {
   final String? executionStage;
   final int? fileSizeBytes;
   final String? fileMimeType;
+  final List<Map<String, dynamic>>? attachedFiles;
   final bool isStreaming;
 
   const AiMessageModel({
@@ -42,6 +43,7 @@ class AiMessageModel {
     this.executionStage,
     this.fileSizeBytes,
     this.fileMimeType,
+    this.attachedFiles,
     this.isStreaming = false,
   });
 
@@ -63,8 +65,11 @@ class AiMessageModel {
     Map<String, dynamic>? toolCall,
     String? convertedFilePath,
     String? executionStage,
+    bool clearConvertedFilePath = false,
+    bool clearExecutionStage = false,
     int? fileSizeBytes,
     String? fileMimeType,
+    List<Map<String, dynamic>>? attachedFiles,
     bool? isStreaming,
   }) {
     return AiMessageModel(
@@ -83,10 +88,15 @@ class AiMessageModel {
       clarificationQuestions: clarificationQuestions ?? this.clarificationQuestions,
       thinking: thinking ?? this.thinking,
       toolCall: toolCall ?? this.toolCall,
-      convertedFilePath: convertedFilePath ?? this.convertedFilePath,
-      executionStage: executionStage ?? this.executionStage,
+      convertedFilePath: clearConvertedFilePath
+          ? null
+          : (convertedFilePath ?? this.convertedFilePath),
+      executionStage: clearExecutionStage
+          ? null
+          : (executionStage ?? this.executionStage),
       fileSizeBytes: fileSizeBytes ?? this.fileSizeBytes,
       fileMimeType: fileMimeType ?? this.fileMimeType,
+      attachedFiles: attachedFiles ?? this.attachedFiles,
       isStreaming: isStreaming ?? this.isStreaming,
     );
   }
@@ -139,6 +149,40 @@ class AiMessageModel {
       clarificationQuestions: clarifications,
       thinking: json['thinking'] as String?,
       toolCall: json['toolCall'] as Map<String, dynamic>?,
+      convertedFilePath: json['convertedFilePath'] as String?,
+      executionStage: json['executionStage'] as String?,
+      fileSizeBytes: json['fileSizeBytes'] as int?,
+      fileMimeType: json['fileMimeType'] as String?,
+      attachedFiles: (json['attachedFiles'] is List)
+          ? (json['attachedFiles'] as List)
+              .whereType<Map<String, dynamic>>()
+              .toList()
+          : null,
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'conversationId': conversationId,
+      'sender': sender,
+      'content': content,
+      'tokensUsed': tokensUsed,
+      'modelName': modelName,
+      'status': status,
+      'createdAt': createdAt.toIso8601String(),
+      if (recommendation != null) 'recommendedFeature': recommendation,
+      if (navigationRoute != null) 'navigationRoute': navigationRoute,
+      if (workflowSteps != null) 'workflowSteps': workflowSteps,
+      if (clarificationQuestions != null)
+        'clarificationQuestions': clarificationQuestions,
+      if (thinking != null) 'thinking': thinking,
+      if (toolCall != null) 'toolCall': toolCall,
+      if (convertedFilePath != null) 'convertedFilePath': convertedFilePath,
+      if (executionStage != null) 'executionStage': executionStage,
+      if (fileSizeBytes != null) 'fileSizeBytes': fileSizeBytes,
+      if (fileMimeType != null) 'fileMimeType': fileMimeType,
+      if (attachedFiles != null) 'attachedFiles': attachedFiles,
+    };
   }
 }

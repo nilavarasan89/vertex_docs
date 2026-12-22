@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -17,7 +16,7 @@ import 'api_exceptions.dart';
 /// Provides:
 /// - Dynamic Base URL resolution (LAN IP, 10.0.2.2 emulator, HTTPS production)
 /// - Automatic JWT Bearer token injection
-/// - Automatic 401 token refresh interceptor with request queuing
+/// - Automatic 401 token refresh interceptor with single-flight coordination
 /// - Offline connectivity checking via `connectivity_plus`
 /// - Multipart file uploads with send progress
 /// - File downloads with receive progress
@@ -26,8 +25,16 @@ import 'api_exceptions.dart';
 class DioClient {
   static Dio? _dio;
   static final Connectivity _connectivity = Connectivity();
-  static bool _isRefreshing = false;
-  static final List<Completer<String?>> _refreshQueue = [];
+
+  @visibleForTesting
+  static void setDioForTesting(Dio dio) {
+    _dio = dio;
+  }
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _dio = null;
+  }
 
   /// Returns the singleton [Dio] instance configured with interceptors.
   static Future<Dio> getInstance() async {
@@ -40,9 +47,9 @@ class DioClient {
 
     final options = BaseOptions(
       baseUrl: cleanBase,
-      connectTimeout: const Duration(seconds: 20),
-      receiveTimeout: const Duration(seconds: 45),
-      sendTimeout: const Duration(seconds: 60),
+      connectTimeout: const Duration(seconds: 45),
+      receiveTimeout: const Duration(seconds: 120),
+      sendTimeout: const Duration(seconds: 120),
       headers: {
         'Accept': 'application/json',
       },
@@ -68,6 +75,20 @@ class DioClient {
                 type: DioExceptionType.connectionError,
               ),
             );
+          }
+
+          // Keep baseUrl synced with PreferenceStorage in case it changed outside DioClient
+          final currentBaseUrl = await PreferenceStorage.getBaseUrl();
+          final cleanCurrentBase = currentBaseUrl.endsWith('/')
+              ? currentBaseUrl.substring(0, currentBaseUrl.length - 1)
+              : currentBaseUrl;
+          if (_dio != null && _dio!.options.baseUrl != cleanCurrentBase) {
+            _dio!.options.baseUrl = cleanCurrentBase;
+          }
+          if (options.baseUrl != cleanCurrentBase &&
+              !options.path.startsWith('http://') &&
+              !options.path.startsWith('https://')) {
+            options.baseUrl = cleanCurrentBase;
           }
 
           // Attach JWT Access Token if not explicitly disabled
@@ -96,13 +117,18 @@ class DioClient {
           // Check for 401 Unauthorized in response
           if (response.statusCode == 401) {
             final reqOptions = response.requestOptions;
-            final isLoginOrRefresh = reqOptions.path.contains(ApiEndpoints.login) ||
+            final requiresAuth = reqOptions.extra['requiresAuth'] ?? true;
+            final alreadyRetried = reqOptions.extra['_retriedAfterRefresh'] == true;
+            final isAuthEndpoint = reqOptions.path.contains(ApiEndpoints.login) ||
+                reqOptions.path.contains(ApiEndpoints.register) ||
+                reqOptions.path.contains(ApiEndpoints.googleAuth) ||
                 reqOptions.path.contains(ApiEndpoints.refresh);
 
-            if (!isLoginOrRefresh) {
+            if (requiresAuth && !alreadyRetried && !isAuthEndpoint) {
               final newAccessToken = await _handleTokenRefresh();
               if (newAccessToken != null) {
-                // Replay original request with refreshed token
+                // Replay original request once with refreshed token
+                reqOptions.extra['_retriedAfterRefresh'] = true;
                 reqOptions.headers['Authorization'] = 'Bearer $newAccessToken';
                 try {
                   final retryResponse = await _dio!.fetch(reqOptions);
@@ -110,9 +136,6 @@ class DioClient {
                 } catch (e) {
                   return handler.next(response);
                 }
-              } else {
-                // Refresh failed; notify app session loss
-                ApiClient.onAuthenticationLost?.call();
               }
             }
           }
@@ -151,71 +174,13 @@ class DioClient {
     }
   }
 
-  /// Thread-safe token refresh coordinator
+  /// Thread-safe token refresh coordinator shared with [ApiClient] to prevent
+  /// concurrent refresh token rotation races.
   static Future<String?> _handleTokenRefresh() async {
-    if (_isRefreshing) {
-      final completer = Completer<String?>();
-      _refreshQueue.add(completer);
-      return completer.future;
-    }
-
-    _isRefreshing = true;
-
-    try {
-      final refreshToken = await TokenStorage.getRefreshToken();
-      if (refreshToken == null || refreshToken.isEmpty) {
-        _isRefreshing = false;
-        _flushQueue(null);
-        return null;
-      }
-
-      final baseUrl = await PreferenceStorage.getBaseUrl();
-      final dioTemp = Dio(BaseOptions(
-        baseUrl: baseUrl,
-        connectTimeout: const Duration(seconds: 15),
-      ));
-
-      final res = await dioTemp.post(
-        ApiEndpoints.refresh,
-        data: {'refreshToken': refreshToken},
-        options: Options(headers: {'Content-Type': 'application/json'}),
-      );
-
-      if (res.statusCode == 200 && res.data != null) {
-        final data = res.data is Map ? res.data['data'] : null;
-        if (data is Map && data['accessToken'] != null) {
-          final newAccess = data['accessToken'].toString();
-          final newRefresh = data['refreshToken']?.toString() ?? refreshToken;
-
-          await TokenStorage.saveTokens(
-            accessToken: newAccess,
-            refreshToken: newRefresh,
-          );
-
-          _isRefreshing = false;
-          _flushQueue(newAccess);
-          return newAccess;
-        }
-      }
-
-      _isRefreshing = false;
-      _flushQueue(null);
-      await TokenStorage.clearTokens();
-      return null;
-    } catch (_) {
-      _isRefreshing = false;
-      _flushQueue(null);
-      return null;
-    }
-  }
-
-  static void _flushQueue(String? token) {
-    for (final completer in _refreshQueue) {
-      if (!completer.isCompleted) {
-        completer.complete(token);
-      }
-    }
-    _refreshQueue.clear();
+    final refreshed = await ApiClient.refreshAccessToken();
+    if (!refreshed) return null;
+    final token = await TokenStorage.getAccessToken();
+    return (token != null && token.isNotEmpty) ? token : null;
   }
 
   // --------------------------------------------------------------------------

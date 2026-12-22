@@ -13,7 +13,7 @@ Security, privacy, and data isolation are core principles of the JM Vertex Docs 
   - Repository audits inspect committed blobs for credential patterns, AWS access keys (`AKIA[0-9A-Z]{16}`), and private keys (`BEGIN PRIVATE KEY`).
 - **Secret Rotation Standard**:
   - Any access key or token exposed in development logs, commits, or screenshots must be revoked and rotated immediately in the AWS IAM or service console.
-  - *Notice*: The historical development key `AKIATQ4X7OVMBQ2HLA6B` previously found in repository draft files has been scrubbed from git tracking and must be rotated in the AWS IAM console.
+  - *Notice*: The historical development key `AKIA****************LA6B (redacted historical key)` previously found in repository draft files has been scrubbed from git tracking and must be rotated in the AWS IAM console.
 
 ---
 

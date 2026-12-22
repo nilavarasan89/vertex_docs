@@ -3,6 +3,8 @@ import 'dart:math';
 import 'dart:ui' show Offset, Size, Rect;
 
 import 'package:flutter/foundation.dart';
+import 'package:image/image.dart' as img;
+import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
 import '../../documents/models/document_model.dart';
@@ -16,6 +18,7 @@ enum NUpLayout {
   twoUp, // 2 pages per sheet (1x2 or 2x1)
   fourUp, // 4 pages per sheet (2x2)
   sixUp, // 6 pages per sheet (2x3 or 3x2)
+  eightUp, // 8 pages per sheet (4x2 or 2x4)
   nineUp, // 9 pages per sheet (3x3)
 }
 
@@ -59,6 +62,8 @@ class NUpPdfEngine {
     double margin = 24.0,
     double spacing = 12.0,
     bool drawBorders = false,
+    String pageOrder = 'ltr_ttb',
+    bool addPageNumbers = false,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
@@ -86,6 +91,10 @@ class NUpPdfEngine {
         break;
       case NUpLayout.sixUp:
         cols = 3;
+        rows = 2;
+        break;
+      case NUpLayout.eightUp:
+        cols = 4;
         rows = 2;
         break;
       case NUpLayout.nineUp:
@@ -162,8 +171,18 @@ class NUpPdfEngine {
         final srcPage = doc.pages[srcPageIdx];
         final template = srcPage.createTemplate();
 
-        final c = cellIdx % cols;
-        final r = cellIdx ~/ cols;
+        int c;
+        int r;
+        if (pageOrder == 'ttb_ltr') {
+          r = cellIdx % rows;
+          c = cellIdx ~/ rows;
+        } else if (pageOrder == 'rtl_ttb') {
+          c = (cols - 1) - (cellIdx % cols);
+          r = cellIdx ~/ cols;
+        } else {
+          c = cellIdx % cols;
+          r = cellIdx ~/ cols;
+        }
 
         final cellX = margin + c * (cellW + spacing);
         final cellY = margin + r * (cellH + spacing);
@@ -185,6 +204,22 @@ class NUpPdfEngine {
         }
 
         g.drawPdfTemplate(template, Offset(offsetX, offsetY), Size(drawW, drawH));
+      }
+      if (addPageNumbers) {
+        final pnFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 9);
+        final pnText = 'Page ${s + 1} of $totalSheets';
+        final pnSize = pnFont.measureString(pnText);
+        g.drawString(
+          pnText,
+          pnFont,
+          brush: sf.PdfSolidBrush(sf.PdfColor(80, 90, 100)),
+          bounds: Rect.fromLTWH(
+            (sheetW - pnSize.width) / 2,
+            sheetH - (margin * 0.7).clamp(10.0, 20.0),
+            pnSize.width + 4,
+            14,
+          ),
+        );
       }
     }
 
@@ -398,49 +433,133 @@ class BookletEngine {
 // ============================================================================
 
 class DeskewPdfEngine {
-  /// Detects skew angle heuristic from document text baseline alignment.
+  /// Estimates skew angle from a rasterized page image using horizontal projection
+  /// profile variance maximization over [-12°, +12°] in 0.5° steps.
+  static double estimateSkewAngleFromImage(img.Image source) {
+    // Downscale to max 320px width for fast, accurate projection scoring
+    final scaled = source.width > 320
+        ? img.copyResize(source, width: 320)
+        : source;
+    final w = scaled.width;
+    final h = scaled.height;
+    if (w < 20 || h < 20) return 0.0;
+
+    // Binarize dark ink pixels (luminance < 190)
+    final ink = List<bool>.filled(w * h, false);
+    int inkCount = 0;
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        final p = scaled.getPixel(x, y);
+        final lum = 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+        if (lum < 190) {
+          ink[y * w + x] = true;
+          inkCount++;
+        }
+      }
+    }
+    if (inkCount < 30) return 0.0;
+
+    double bestAngle = 0.0;
+    double bestVariance = -1.0;
+    final cx = w / 2.0;
+    final cy = h / 2.0;
+
+    for (double angle = -12.0; angle <= 12.0; angle += 0.5) {
+      final rad = angle * pi / 180.0;
+      final sinA = sin(rad);
+      final cosA = cos(rad);
+      final rowCounts = List<int>.filled(h, 0);
+
+      for (int y = 0; y < h; y += 2) {
+        final dy = y - cy;
+        for (int x = 0; x < w; x += 2) {
+          if (!ink[y * w + x]) continue;
+          final dx = x - cx;
+          final ry = (dx * sinA + dy * cosA + cy).round();
+          if (ry >= 0 && ry < h) {
+            rowCounts[ry]++;
+          }
+        }
+      }
+
+      double sum = 0;
+      double sumSq = 0;
+      for (final c in rowCounts) {
+        sum += c;
+        sumSq += c * c;
+      }
+      final mean = sum / h;
+      final variance = (sumSq / h) - (mean * mean);
+      if (variance > bestVariance) {
+        bestVariance = variance;
+        bestAngle = angle;
+      }
+    }
+
+    return bestAngle.clamp(-15.0, 15.0);
+  }
+
+  /// Detects skew angle using image-based projection profile analysis (with
+  /// word-baseline regression fallback if rasterizer is unavailable).
   static Future<double> detectSkewAngle(File file) async {
     final bytes = await file.readAsBytes();
-    final doc = sf.PdfDocument(inputBytes: bytes);
-    final count = doc.pages.count;
 
+    // 1. Try real image-processing projection profile on first rasterized page
+    try {
+      await for (final raster in Printing.raster(
+        Uint8List.fromList(bytes),
+        pages: [0],
+        dpi: 110,
+      )) {
+        final pngBytes = await raster.toPng();
+        final decoded = img.decodePng(pngBytes);
+        if (decoded != null) {
+          final detected = estimateSkewAngleFromImage(decoded);
+          if (detected.abs() >= 0.5) {
+            return detected;
+          }
+        }
+        break;
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('[DeskewPdfEngine] Raster skew detection fallback: $e');
+    }
+
+    // 2. Fallback: word-baseline linear regression on embedded text lines
+    final doc = sf.PdfDocument(inputBytes: bytes);
     double estimatedAngle = 0.0;
     try {
       final extractor = sf.PdfTextExtractor(doc);
-      // Sample first 3 pages
-      final sampleCount = min(count, 3);
-      final lines = <sf.TextLine>[];
-
+      final sampleCount = min(doc.pages.count, 3);
+      final angles = <double>[];
       for (int i = 0; i < sampleCount; i++) {
         final pageLines = extractor.extractTextLines(startPageIndex: i, endPageIndex: i);
-        lines.addAll(pageLines);
-      }
-
-      if (lines.length >= 2) {
-        // Measure horizontal drift across text line bounds
-        final angles = <double>[];
-        for (final line in lines) {
-          final bounds = line.bounds;
-          if (bounds.width > 120 && bounds.height > 4) {
-            // Estimate slight baseline rotation if bounds aspect ratio indicates slant
-            final slope = (bounds.bottom - bounds.top) / bounds.width;
-            if (slope.abs() < 0.25) {
-              angles.add(atan(slope) * (180 / pi));
+        for (final line in pageLines) {
+          final words = line.wordCollection;
+          if (words.length >= 3) {
+            final first = words.first.bounds;
+            final last = words.last.bounds;
+            final dx = last.left - first.left;
+            final dy = last.bottom - first.bottom;
+            if (dx > 80) {
+              final slope = dy / dx;
+              if (slope.abs() < 0.25) {
+                angles.add(atan(slope) * (180 / pi));
+              }
             }
           }
         }
-        if (angles.isNotEmpty) {
-          angles.sort();
-          estimatedAngle = angles[angles.length ~/ 2];
-        }
+      }
+      if (angles.isNotEmpty) {
+        angles.sort();
+        estimatedAngle = angles[angles.length ~/ 2];
       }
     } catch (e) {
-      if (kDebugMode) debugPrint('[DeskewPdfEngine] Detection note: $e');
+      if (kDebugMode) debugPrint('[DeskewPdfEngine] Text baseline fallback note: $e');
     } finally {
       doc.dispose();
     }
 
-    // Clamp detected angle between -15.0 and +15.0 degrees
     return estimatedAngle.clamp(-15.0, 15.0);
   }
 
@@ -448,10 +567,16 @@ class DeskewPdfEngine {
   static Future<LocalPdfResult> deskewPdf({
     required File file,
     double angleDegrees = 0.0,
+    bool autoDetect = false,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
     onProgress?.call(0.10, 'Opening PDF for skew correction...');
+    double effectiveAngle = angleDegrees;
+    if (autoDetect && effectiveAngle.abs() < 0.01) {
+      onProgress?.call(0.15, 'Detecting page skew angle...');
+      effectiveAngle = await detectSkewAngle(file);
+    }
     final bytes = await file.readAsBytes();
     final doc = sf.PdfDocument(inputBytes: bytes);
     final count = doc.pages.count;
@@ -459,13 +584,13 @@ class DeskewPdfEngine {
     final outputDoc = sf.PdfDocument();
     outputDoc.pageSettings.margins.all = 0;
 
-    final rad = angleDegrees.abs() * (pi / 180.0);
+    final rad = effectiveAngle.abs() * (pi / 180.0);
     final cosVal = cos(rad);
     final sinVal = sin(rad);
 
     for (int i = 0; i < count; i++) {
       final pageNum = i + 1;
-      onProgress?.call(0.20 + (0.70 * (i / count)), 'Deskewing page $pageNum/$count (${angleDegrees.toStringAsFixed(1)}°)...');
+      onProgress?.call(0.20 + (0.70 * (i / count)), 'Deskewing page $pageNum/$count (${effectiveAngle.toStringAsFixed(1)}°)...');
 
       final srcPage = doc.pages[i];
       final origW = srcPage.size.width;
@@ -479,7 +604,7 @@ class DeskewPdfEngine {
       final outPage = outputDoc.pages.add();
       final g = outPage.graphics;
 
-      if (angleDegrees.abs() < 0.01) {
+      if (effectiveAngle.abs() < 0.01) {
         // No rotation needed, draw exact template
         g.drawPdfTemplate(tpl, const Offset(0, 0));
         continue;
@@ -496,7 +621,7 @@ class DeskewPdfEngine {
       // Translate to page center
       g.translateTransform(origW / 2, origH / 2);
       // Counter-rotate skew
-      g.rotateTransform(-angleDegrees);
+      g.rotateTransform(-effectiveAngle);
       // Draw centered template scaled to avoid clipping
       final drawW = origW * scale;
       final drawH = origH * scale;
@@ -567,6 +692,7 @@ class ResizePdfEngine {
     Size? customSize,
     ResizeScaleMode scaleMode = ResizeScaleMode.fitToPage,
     bool preserveOrientation = true,
+    SheetOrientation orientation = SheetOrientation.auto,
     String? outputTitle,
     void Function(double progress, String step)? onProgress,
   }) async {
@@ -591,7 +717,10 @@ class ResizePdfEngine {
       double targetW;
       double targetH;
 
-      if (preserveOrientation && isSrcLandscape) {
+      final useLandscape = orientation == SheetOrientation.landscape ||
+          (orientation == SheetOrientation.auto && preserveOrientation && isSrcLandscape);
+
+      if (useLandscape) {
         // Match landscape orientation of target sheet
         targetW = max(targetBaseSize.width, targetBaseSize.height);
         targetH = min(targetBaseSize.width, targetBaseSize.height);

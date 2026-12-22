@@ -19,6 +19,7 @@ import '../../pdf_tools/models/pdf_operation_models.dart';
 import '../../pdf_tools/screens/edit_pdf_screen.dart';
 import '../../pdf_tools/screens/scan_to_pdf_screen.dart';
 import '../../pdf_tools/widgets/interactive_pdf_overlay_preview.dart';
+import '../../pdf_tools/widgets/local_vault_pdf_picker_modal.dart';
 import '../../pdf_tools/services/advanced_split_mix_engine.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
 import '../../pdf_tools/services/metadata_structure_engine.dart';
@@ -165,10 +166,14 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   final TextEditingController _pnStartCtrl = TextEditingController(text: '1');
   final TextEditingController _pnRangeCtrl = TextEditingController();
   String _pnRangeMode = 'All Pages';
-  String _pnFormat = 'Page {n} of {total}';
+  String _pnFormat = '{n}';
   String _pnPosition = 'bottomCenter';
+  String _pnFontFamily = 'Helvetica';
   double _pnFontSize = 12.0;
-  int _pnColorValue = 0xFF000000;
+  double _pnMargin = 24.0;
+  int _pnColorValue = 0xFF16A34A;
+  bool _pnHasBackground = false;
+  int _pnBackgroundColorValue = 0xFFFFFFFF;
 
   // Add Watermark
   final TextEditingController _wmTextCtrl = TextEditingController(text: 'CONFIDENTIAL');
@@ -187,6 +192,10 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
 
   // Add Images & Stamps
   final List<Map<String, dynamic>> _imageOverlays = [];
+  final List<List<Map<String, dynamic>>> _imgUndoStack = [];
+  final List<List<Map<String, dynamic>>> _imgRedoStack = [];
+  final ValueNotifier<({int idx, double nx, double ny})?> _imgDragNotifier =
+      ValueNotifier<({int idx, double nx, double ny})?>(null);
   int _selectedImageIdx = -1;
   String _imgPageMode = 'Current Page';
   final TextEditingController _imgPageCtrl = TextEditingController(text: '1');
@@ -538,6 +547,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     _pagesRangeCtrl.dispose();
     _qCustomCountCtrl.dispose();
     _imgPageCtrl.dispose();
+    _imgDragNotifier.dispose();
     _shapePageCtrl.dispose();
     super.dispose();
   }
@@ -768,7 +778,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       case 'pdf_scan_to_pdf':
         return _scanImagePaths.isNotEmpty;
       case 'pdf_page_numbers':
-        if (_pnRangeMode == 'Custom Range') {
+        if (_pnRangeMode == 'Custom Range' || _pnRangeMode == 'Selected Pages') {
           final maxP = _pageCount > 0 ? _pageCount : 9999;
           return PageRangeParser.parse(_pnRangeCtrl.text.trim(), maxP).isNotEmpty;
         }
@@ -1013,9 +1023,14 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         params['position'] = _pnPosition;
         params['format'] = _pnFormat;
         params['startNumber'] = int.tryParse(_pnStartCtrl.text.trim()) ?? 1;
+        params['fontFamily'] = _pnFontFamily;
         params['fontSize'] = _pnFontSize;
+        params['margin'] = _pnMargin;
         params['colorValue'] = _pnColorValue;
-        if (_pnRangeMode == 'Custom Range' && _pageCount > 0) {
+        if (_pnHasBackground) {
+          params['backgroundColorValue'] = _pnBackgroundColorValue;
+        }
+        if ((_pnRangeMode == 'Custom Range' || _pnRangeMode == 'Selected Pages') && _pageCount > 0) {
           params['pages'] = PageRangeParser.parse(_pnRangeCtrl.text.trim(), _pageCount);
         }
         break;
@@ -4981,9 +4996,19 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
   }
 
   Widget _buildPageNumbersBody(bool isDark) {
-    final previewNum = _pnFormat
-        .replaceAll('{n}', (int.tryParse(_pnStartCtrl.text.trim()) ?? 1).toString())
-        .replaceAll('{total}', (_pageCount > 0 ? _pageCount : 1).toString());
+    final startNum = int.tryParse(_pnStartCtrl.text.trim()) ?? 1;
+    final previewNum = PageNumberConfig.formatNumber(
+      startNum,
+      _pageCount > 0 ? _pageCount : 1,
+      _pnFormat,
+    );
+    const pnColors = [
+      0xFF16A34A,
+      0xFF0F172A,
+      0xFF1D4ED8,
+      0xFFDC2626,
+      0xFF7C3AED,
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -4995,54 +5020,85 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         ),
         const SizedBox(height: 8),
         if (_pdfBytes != null && _pageCount > 0)
-          SizedBox(
-            height: 130,
-            child: Center(
-              child: FutureBuilder<Uint8List?>(
-                future: _getPreviewFuture(_currentPreviewPage - 1),
-                builder: (_, snap) {
-                  if (snap.hasData && snap.data != null) {
-                    return Stack(
-                      children: [
-                        Image.memory(snap.data!, fit: BoxFit.contain),
-                        Positioned.fill(
-                          child: Align(
-                            alignment: _pnPosition == 'topLeft'
-                                ? Alignment.topLeft
-                                : _pnPosition == 'topCenter'
-                                    ? Alignment.topCenter
-                                    : _pnPosition == 'topRight'
-                                        ? Alignment.topRight
-                                        : _pnPosition == 'bottomLeft'
-                                            ? Alignment.bottomLeft
-                                            : _pnPosition == 'bottomRight'
-                                                ? Alignment.bottomRight
-                                                : Alignment.bottomCenter,
-                            child: Container(
-                              margin: const EdgeInsets.all(6),
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.85),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child: Text(
-                                previewNum,
-                                style: TextStyle(
-                                  fontSize: (_pnFontSize * 0.7).clamp(8, 14),
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(_pnColorValue),
+          FutureBuilder<Uint8List?>(
+            future: _getPreviewFuture(_currentPreviewPage - 1),
+            builder: (_, snap) {
+              if (snap.hasData && snap.data != null) {
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        children: [
+                          const Text('Original (Page 1)', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 4),
+                          SizedBox(
+                            height: 120,
+                            child: Image.memory(snap.data!, fit: BoxFit.contain),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 4),
+                      child: Icon(Icons.arrow_forward_rounded, size: 18, color: AiAgentTheme.primaryGreen),
+                    ),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          const Text('Output (Page 1)', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 4),
+                          SizedBox(
+                            height: 120,
+                            child: Stack(
+                              children: [
+                                Center(child: Image.memory(snap.data!, fit: BoxFit.contain)),
+                                Positioned.fill(
+                                  child: Align(
+                                    alignment: _pnPosition == 'topLeft'
+                                        ? Alignment.topLeft
+                                        : _pnPosition == 'topCenter'
+                                            ? Alignment.topCenter
+                                            : _pnPosition == 'topRight'
+                                                ? Alignment.topRight
+                                                : _pnPosition == 'bottomLeft'
+                                                    ? Alignment.bottomLeft
+                                                    : _pnPosition == 'bottomRight'
+                                                        ? Alignment.bottomRight
+                                                        : Alignment.bottomCenter,
+                                    child: Container(
+                                      margin: EdgeInsets.all((_pnMargin * 0.25).clamp(4, 16)),
+                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: _pnHasBackground
+                                            ? Color(_pnBackgroundColorValue)
+                                            : Colors.white.withValues(alpha: 0.78),
+                                        borderRadius: BorderRadius.circular(3),
+                                      ),
+                                      child: Text(
+                                        previewNum,
+                                        style: TextStyle(
+                                          fontSize: (_pnFontSize * 0.7).clamp(8, 15),
+                                          fontFamily: _pnFontFamily == 'Courier'
+                                              ? 'monospace'
+                                              : (_pnFontFamily == 'TimesRoman' ? 'serif' : null),
+                                          fontWeight: FontWeight.w700,
+                                          color: Color(_pnColorValue),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
-                    );
-                  }
-                  return const Icon(Icons.picture_as_pdf_rounded, size: 40, color: AiAgentTheme.primaryGreen);
-                },
-              ),
-            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              }
+              return const Center(child: Icon(Icons.picture_as_pdf_rounded, size: 40, color: AiAgentTheme.primaryGreen));
+            },
           ),
         const SizedBox(height: 8),
         Row(
@@ -5052,7 +5108,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 controller: _pnStartCtrl,
                 keyboardType: TextInputType.number,
                 onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(labelText: 'Start #', isDense: true),
+                decoration: const InputDecoration(labelText: 'Start From', isDense: true),
               ),
             ),
             const SizedBox(width: 8),
@@ -5061,14 +5117,49 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
               child: DropdownButtonFormField<String>(
                 value: _pnFormat,
                 isDense: true,
-                decoration: const InputDecoration(labelText: 'Format', isDense: true),
+                decoration: const InputDecoration(labelText: 'Number Format', isDense: true),
                 items: const [
                   DropdownMenuItem(value: '{n}', child: Text('1, 2, 3')),
+                  DropdownMenuItem(value: '{n:02}', child: Text('01, 02, 03')),
+                  DropdownMenuItem(value: '{roman}', child: Text('i, ii, iii')),
+                  DropdownMenuItem(value: '{ROMAN}', child: Text('I, II, III')),
                   DropdownMenuItem(value: 'Page {n}', child: Text('Page 1')),
                   DropdownMenuItem(value: 'Page {n} of {total}', child: Text('Page 1 of N')),
                   DropdownMenuItem(value: '{n}/{total}', child: Text('1/N')),
                 ],
                 onChanged: (v) => setState(() => _pnFormat = v ?? _pnFormat),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButtonFormField<String>(
+                value: _pnFontFamily,
+                isDense: true,
+                decoration: const InputDecoration(labelText: 'Font', isDense: true),
+                items: const [
+                  DropdownMenuItem(value: 'Helvetica', child: Text('Helvetica (Sans)')),
+                  DropdownMenuItem(value: 'TimesRoman', child: Text('Times Roman (Serif)')),
+                  DropdownMenuItem(value: 'Courier', child: Text('Courier (Mono)')),
+                ],
+                onChanged: (v) => setState(() => _pnFontFamily = v ?? _pnFontFamily),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DropdownButtonFormField<double>(
+                value: [8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0].contains(_pnFontSize)
+                    ? _pnFontSize
+                    : 12.0,
+                isDense: true,
+                decoration: const InputDecoration(labelText: 'Font Size', isDense: true),
+                items: const [8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0]
+                    .map((s) => DropdownMenuItem(value: s, child: Text('${s.round()} pt')))
+                    .toList(),
+                onChanged: (v) => setState(() => _pnFontSize = v ?? _pnFontSize),
               ),
             ),
           ],
@@ -5095,18 +5186,54 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             );
           }).toList(),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            const Text('Text Color:', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+            for (final c in pnColors)
+              GestureDetector(
+                onTap: () => setState(() => _pnColorValue = c),
+                child: Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: Color(c),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: _pnColorValue == c ? AiAgentTheme.primaryGreen : Colors.grey.shade400,
+                      width: _pnColorValue == c ? 2.5 : 1,
+                    ),
+                  ),
+                ),
+              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Checkbox(
+                  value: _pnHasBackground,
+                  activeColor: AiAgentTheme.primaryGreen,
+                  visualDensity: VisualDensity.compact,
+                  onChanged: (v) => setState(() => _pnHasBackground = v ?? false),
+                ),
+                const Text('Add Background', style: TextStyle(fontSize: 11)),
+              ],
+            ),
+          ],
+        ),
         Row(
           children: [
-            Text('Font ${_pnFontSize.round()}pt', style: const TextStyle(fontSize: 11.5)),
+            Text('Margin ${_pnMargin.round()}pt', style: const TextStyle(fontSize: 11.5)),
             Expanded(
               child: Slider(
-                value: _pnFontSize,
-                min: 8,
-                max: 24,
-                divisions: 16,
+                value: _pnMargin,
+                min: 10,
+                max: 56,
+                divisions: 23,
                 activeColor: AiAgentTheme.primaryGreen,
-                onChanged: (v) => setState(() => _pnFontSize = v),
+                onChanged: (v) => setState(() => _pnMargin = v),
               ),
             ),
           ],
@@ -5114,7 +5241,8 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         Wrap(
           spacing: 6,
           children: [
-            ('All Pages', 'All Pages'),
+            ('All Pages', 'All Pages (${_pageCount > 0 ? _pageCount : "?"})'),
+            ('Selected Pages', 'Selected Pages'),
             ('Custom Range', 'Custom Range'),
           ].map((m) {
             final sel = _pnRangeMode == m.$1;
@@ -5127,12 +5255,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
             );
           }).toList(),
         ),
-        if (_pnRangeMode == 'Custom Range') ...[
+        if (_pnRangeMode == 'Custom Range' || _pnRangeMode == 'Selected Pages') ...[
           const SizedBox(height: 6),
           TextField(
             controller: _pnRangeCtrl,
             onChanged: (_) => setState(() {}),
-            decoration: const InputDecoration(labelText: 'Page range (e.g. 1-5)', isDense: true),
+            decoration: const InputDecoration(labelText: 'Page range (e.g. 1-3, 5)', isDense: true),
           ),
         ],
       ],
@@ -6425,6 +6553,87 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     } catch (_) {}
   }
 
+  void _pushImgUndo() {
+    _imgUndoStack.add(_imageOverlays.map((e) => Map<String, dynamic>.from(e)).toList());
+    _imgRedoStack.clear();
+  }
+
+  void _undoImg() {
+    if (_imgUndoStack.isEmpty) return;
+    _imgRedoStack.add(_imageOverlays.map((e) => Map<String, dynamic>.from(e)).toList());
+    setState(() {
+      _imageOverlays
+        ..clear()
+        ..addAll(_imgUndoStack.removeLast());
+      if (_selectedImageIdx >= _imageOverlays.length) {
+        _selectedImageIdx = _imageOverlays.length - 1;
+      }
+    });
+  }
+
+  void _redoImg() {
+    if (_imgRedoStack.isEmpty) return;
+    _imgUndoStack.add(_imageOverlays.map((e) => Map<String, dynamic>.from(e)).toList());
+    setState(() {
+      _imageOverlays
+        ..clear()
+        ..addAll(_imgRedoStack.removeLast());
+      if (_selectedImageIdx >= _imageOverlays.length) {
+        _selectedImageIdx = _imageOverlays.length - 1;
+      }
+    });
+  }
+
+  Future<void> _pickImageFromLocalVault() async {
+    try {
+      final docs = await LocalVaultPdfPickerModal.show(
+        context,
+        allowAllSupportedFiles: true,
+      );
+      if (docs == null || docs.isEmpty || !mounted) return;
+      final imgDocs = docs.where((d) {
+        final p = (d.storagePath ?? d.fileName).toLowerCase();
+        return p.endsWith('.png') || p.endsWith('.jpg') || p.endsWith('.jpeg');
+      }).toList();
+      if (imgDocs.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Please select a PNG or JPG image from Local Vault.')),
+        );
+        return;
+      }
+      _pushImgUndo();
+      for (final d in imgDocs) {
+        final path = d.storagePath;
+        if (path == null || !File(path).existsSync()) continue;
+        final bytes = await File(path).readAsBytes();
+        if (bytes.isEmpty || !mounted) continue;
+        setState(() {
+          _imageOverlays.add({
+            'id': 'img_${DateTime.now().millisecondsSinceEpoch}_${_imageOverlays.length}',
+            'name': d.fileName,
+            'path': path,
+            'bytes': bytes,
+            'sizeBytes': bytes.length,
+            'position': 'Top Left',
+            'normX': 0.08,
+            'normY': 0.08,
+            'width': 110.0,
+            'height': 80.0,
+            'opacity': 1.0,
+            'rotation': 0.0,
+            'pageNumber': _imgPreviewPage,
+            'applyToAllPages': _imgPageMode == 'All Pages',
+            'pageRange': (_imgPageMode == 'Custom Range' || _imgPageMode == 'Selected Pages')
+                ? _imgPageCtrl.text.trim()
+                : null,
+            'isStamp': false,
+          });
+          _selectedImageIdx = _imageOverlays.length - 1;
+        });
+      }
+    } catch (_) {}
+  }
+
   Future<void> _pickImageForOverlay({bool fromGallery = false}) async {
     try {
       String? pickedPath;
@@ -6453,6 +6662,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       }
       if (pickedBytes == null || pickedBytes.isEmpty) return;
       if (!mounted) return;
+      _pushImgUndo();
       setState(() {
         _imageOverlays.add({
           'id': 'img_${DateTime.now().millisecondsSinceEpoch}',
@@ -6469,7 +6679,9 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
           'rotation': 0.0,
           'pageNumber': _imgPreviewPage,
           'applyToAllPages': _imgPageMode == 'All Pages',
-          'pageRange': _imgPageMode == 'Custom Range' ? _imgPageCtrl.text.trim() : null,
+          'pageRange': (_imgPageMode == 'Custom Range' || _imgPageMode == 'Selected Pages')
+              ? _imgPageCtrl.text.trim()
+              : null,
           'isStamp': false,
         });
         _selectedImageIdx = _imageOverlays.length - 1;
@@ -6477,7 +6689,12 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     } catch (_) {}
   }
 
-  Future<void> _addStampOverlay(String label, Color color) async {
+  Future<void> _addStampOverlay(
+    String label,
+    Color color, {
+    String fontFamily = 'Sans',
+    double fontSize = 28.0,
+  }) async {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     const w = 260.0;
@@ -6492,10 +6709,18 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
       ..strokeWidth = 5.0;
     canvas.drawRRect(rrect, borderPaint);
 
+    final resolvedFamily = fontFamily == 'Serif'
+        ? 'serif'
+        : (fontFamily == 'Mono' ? 'monospace' : null);
     final pb = ui.ParagraphBuilder(
       ui.ParagraphStyle(textAlign: ui.TextAlign.center, fontWeight: ui.FontWeight.w800),
     )
-      ..pushStyle(ui.TextStyle(color: color, fontSize: 28, fontWeight: ui.FontWeight.w800))
+      ..pushStyle(ui.TextStyle(
+        color: color,
+        fontSize: fontSize.clamp(16.0, 36.0),
+        fontFamily: resolvedFamily,
+        fontWeight: ui.FontWeight.w800,
+      ))
       ..addText(label);
     final paragraph = pb.build()..layout(const ui.ParagraphConstraints(width: w - 16));
     canvas.drawParagraph(paragraph, ui.Offset(8, (h - paragraph.height) / 2));
@@ -6506,14 +6731,15 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
     if (byteData == null || !mounted) return;
     final pngBytes = byteData.buffer.asUint8List();
 
+    _pushImgUndo();
     setState(() {
       _imageOverlays.add({
         'id': 'stamp_${DateTime.now().millisecondsSinceEpoch}',
-        'name': '${label.toLowerCase()}_stamp.png',
+        'name': '${label.toLowerCase().replaceAll(' ', '_')}_stamp.png',
         'bytes': pngBytes,
         'sizeBytes': pngBytes.length,
         'position': 'Top Right',
-        'normX': 0.58,
+        'normX': 0.54,
         'normY': 0.08,
         'width': 130.0,
         'height': 46.0,
@@ -6521,11 +6747,104 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         'rotation': -12.0,
         'pageNumber': _imgPreviewPage,
         'applyToAllPages': _imgPageMode == 'All Pages',
-        'pageRange': _imgPageMode == 'Custom Range' ? _imgPageCtrl.text.trim() : null,
+        'pageRange': (_imgPageMode == 'Custom Range' || _imgPageMode == 'Selected Pages')
+            ? _imgPageCtrl.text.trim()
+            : null,
         'isStamp': true,
       });
       _selectedImageIdx = _imageOverlays.length - 1;
     });
+  }
+
+  Future<void> _showCustomStampDialog() async {
+    final textCtrl = TextEditingController(text: 'APPROVED');
+    String fontFam = 'Sans';
+    double fSize = 26.0;
+    int colVal = 0xFF0E8A44;
+    const palette = [0xFF0E8A44, 0xFFDC2626, 0xFF1D4ED8, 0xFFD97706, 0xFF7C3AED, 0xFF0F172A];
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('Custom Text Stamp', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: textCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Stamp Text',
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  children: ['Sans', 'Serif', 'Mono'].map((f) {
+                    return ChoiceChip(
+                      label: Text(f, style: const TextStyle(fontSize: 11.5)),
+                      selected: fontFam == f,
+                      onSelected: (_) => setDlg(() => fontFam = f),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Text('Size ${fSize.round()}', style: const TextStyle(fontSize: 11.5)),
+                    Expanded(
+                      child: Slider(
+                        value: fSize,
+                        min: 16,
+                        max: 36,
+                        onChanged: (v) => setDlg(() => fSize = v),
+                      ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: palette.map((c) {
+                    return GestureDetector(
+                      onTap: () => setDlg(() => colVal = c),
+                      child: Container(
+                        width: 24,
+                        height: 24,
+                        decoration: BoxDecoration(
+                          color: Color(c),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: colVal == c ? Colors.black : Colors.grey.shade300,
+                            width: colVal == c ? 2.5 : 1,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              style: ElevatedButton.styleFrom(backgroundColor: AiAgentTheme.primaryGreen, foregroundColor: Colors.white),
+              child: const Text('Add Stamp'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final label = textCtrl.text.trim();
+    textCtrl.dispose();
+    if (confirmed == true && label.isNotEmpty) {
+      await _addStampOverlay(label, Color(colVal), fontFamily: fontFam, fontSize: fSize);
+    }
   }
 
   Widget _buildAddImagesEditor(bool isDark) {
@@ -6544,12 +6863,13 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         Wrap(
           spacing: 8,
           runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             OutlinedButton.icon(
               onPressed: () => _pickImageForOverlay(fromGallery: false),
               icon: Icon(Icons.add_photo_alternate_outlined,
                   size: 16, color: AiAgentTheme.primaryActionGreen(context)),
-              label: const Text('Add Image', style: TextStyle(fontSize: 12)),
+              label: const Text('Device File', style: TextStyle(fontSize: 12)),
             ),
             OutlinedButton.icon(
               onPressed: () => _pickImageForOverlay(fromGallery: true),
@@ -6557,20 +6877,34 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                   size: 16, color: AiAgentTheme.primaryActionGreen(context)),
               label: const Text('Gallery', style: TextStyle(fontSize: 12)),
             ),
+            OutlinedButton.icon(
+              onPressed: _pickImageFromLocalVault,
+              icon: Icon(Icons.folder_outlined,
+                  size: 16, color: AiAgentTheme.primaryActionGreen(context)),
+              label: const Text('Vault', style: TextStyle(fontSize: 12)),
+            ),
             PopupMenuButton<String>(
               onSelected: (stamp) {
-                final color = stamp == 'APPROVED'
+                if (stamp == 'CUSTOM') {
+                  _showCustomStampDialog();
+                  return;
+                }
+                final color = stamp == 'APPROVED' || stamp == 'COMPLETED'
                     ? const Color(0xFF0E8A44)
                     : (stamp == 'CONFIDENTIAL'
                         ? const Color(0xFFDC2626)
-                        : const Color(0xFFD97706));
+                        : (stamp == 'REVIEWED'
+                            ? const Color(0xFF1D4ED8)
+                            : const Color(0xFFD97706)));
                 _addStampOverlay(stamp, color);
               },
               itemBuilder: (_) => const [
                 PopupMenuItem(value: 'APPROVED', child: Text('APPROVED Stamp')),
-                PopupMenuItem(value: 'CONFIDENTIAL', child: Text('CONFIDENTIAL Stamp')),
                 PopupMenuItem(value: 'DRAFT', child: Text('DRAFT Stamp')),
-                PopupMenuItem(value: 'VERIFIED', child: Text('VERIFIED Stamp')),
+                PopupMenuItem(value: 'REVIEWED', child: Text('REVIEWED Stamp')),
+                PopupMenuItem(value: 'COMPLETED', child: Text('COMPLETED Stamp')),
+                PopupMenuItem(value: 'CONFIDENTIAL', child: Text('CONFIDENTIAL Stamp')),
+                PopupMenuItem(value: 'CUSTOM', child: Text('Custom Text Stamp...')),
               ],
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -6598,6 +6932,20 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 ),
               ),
             ),
+            IconButton(
+              icon: const Icon(Icons.undo_rounded, size: 18),
+              tooltip: 'Undo',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: _imgUndoStack.isNotEmpty ? _undoImg : null,
+            ),
+            IconButton(
+              icon: const Icon(Icons.redo_rounded, size: 18),
+              tooltip: 'Redo',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: _imgRedoStack.isNotEmpty ? _redoImg : null,
+            ),
           ],
         ),
         if (_imageOverlays.isNotEmpty) ...[
@@ -6623,18 +6971,45 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                   style: const TextStyle(fontSize: 11),
                 ),
                 onPressed: () => setState(() => _selectedImageIdx = i),
-                onDeleted: () => setState(() {
-                  _imageOverlays.removeAt(i);
-                  if (_selectedImageIdx >= _imageOverlays.length) {
-                    _selectedImageIdx = _imageOverlays.length - 1;
-                  }
-                }),
+                onDeleted: () {
+                  _pushImgUndo();
+                  setState(() {
+                    _imageOverlays.removeAt(i);
+                    if (_selectedImageIdx >= _imageOverlays.length) {
+                      _selectedImageIdx = _imageOverlays.length - 1;
+                    }
+                  });
+                },
               );
             }),
           ),
         ],
-        const SizedBox(height: 10),
-        // Interactive PDF Page Preview with Drag Placement
+        if (_pageCount > 1) ...[
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                onPressed: _imgPreviewPage > 1
+                    ? () => _loadImgPreviewPage(_imgPreviewPage - 1)
+                    : null,
+              ),
+              Text(
+                'Page $_imgPreviewPage / $_pageCount',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+              IconButton(
+                icon: const Icon(Icons.chevron_right_rounded, size: 20),
+                onPressed: _imgPreviewPage < _pageCount
+                    ? () => _loadImgPreviewPage(_imgPreviewPage + 1)
+                    : null,
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 6),
+        // Interactive PDF Page Preview with Smooth Drag Placement
         LayoutBuilder(
           builder: (context, constraints) {
             final boxW = constraints.maxWidth.clamp(180.0, 320.0);
@@ -6654,7 +7029,9 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                     children: [
                       if (_imgPreviewPng != null)
                         Positioned.fill(
-                          child: Image.memory(_imgPreviewPng!, fit: BoxFit.contain),
+                          child: RepaintBoundary(
+                            child: Image.memory(_imgPreviewPng!, fit: BoxFit.contain, gaplessPlayback: true),
+                          ),
                         )
                       else
                         Center(
@@ -6665,31 +7042,64 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                           ),
                         ),
                       for (int i = 0; i < _imageOverlays.length; i++)
-                        Positioned(
-                          left: ((_imageOverlays[i]['normX'] as double?) ?? 0.08) * boxW,
-                          top: ((_imageOverlays[i]['normY'] as double?) ?? 0.08) * boxH,
-                          child: GestureDetector(
-                            onTap: () => setState(() => _selectedImageIdx = i),
-                            onPanUpdate: (d) {
-                              setState(() {
-                                _selectedImageIdx = i;
-                                final nx = (((_imageOverlays[i]['normX'] as double?) ?? 0.08) +
-                                        d.delta.dx / boxW)
-                                    .clamp(0.0, 0.85);
-                                final ny = (((_imageOverlays[i]['normY'] as double?) ?? 0.08) +
-                                        d.delta.dy / boxH)
-                                    .clamp(0.0, 0.85);
-                                _imageOverlays[i]['normX'] = nx;
-                                _imageOverlays[i]['normY'] = ny;
-                                _imageOverlays[i]['position'] = 'Custom';
-                              });
-                            },
+                        ValueListenableBuilder<({int idx, double nx, double ny})?>(
+                          valueListenable: _imgDragNotifier,
+                          builder: (ctx, drag, child) {
+                            final active = drag != null && drag.idx == i;
+                            final nx = active ? drag.nx : ((_imageOverlays[i]['normX'] as double?) ?? 0.08);
+                            final ny = active ? drag.ny : ((_imageOverlays[i]['normY'] as double?) ?? 0.08);
+                            return Positioned(
+                              left: nx * boxW,
+                              top: ny * boxH,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => setState(() => _selectedImageIdx = i),
+                                onPanStart: (_) {
+                                  _pushImgUndo();
+                                  _imgDragNotifier.value = (
+                                    idx: i,
+                                    nx: (_imageOverlays[i]['normX'] as double?) ?? 0.08,
+                                    ny: (_imageOverlays[i]['normY'] as double?) ?? 0.08,
+                                  );
+                                },
+                                onPanUpdate: (d) {
+                                  final cur = _imgDragNotifier.value;
+                                  final curX = (cur != null && cur.idx == i)
+                                      ? cur.nx
+                                      : ((_imageOverlays[i]['normX'] as double?) ?? 0.08);
+                                  final curY = (cur != null && cur.idx == i)
+                                      ? cur.ny
+                                      : ((_imageOverlays[i]['normY'] as double?) ?? 0.08);
+                                  _imgDragNotifier.value = (
+                                    idx: i,
+                                    nx: (curX + d.delta.dx / boxW).clamp(0.0, 0.85),
+                                    ny: (curY + d.delta.dy / boxH).clamp(0.0, 0.85),
+                                  );
+                                },
+                                onPanEnd: (_) {
+                                  final cur = _imgDragNotifier.value;
+                                  _imgDragNotifier.value = null;
+                                  if (cur != null && cur.idx == i) {
+                                    setState(() {
+                                      _selectedImageIdx = i;
+                                      _imageOverlays[i]['normX'] = cur.nx;
+                                      _imageOverlays[i]['normY'] = cur.ny;
+                                      _imageOverlays[i]['position'] = 'Custom';
+                                    });
+                                  }
+                                },
+                                onPanCancel: () => _imgDragNotifier.value = null,
+                                child: child!,
+                              ),
+                            );
+                          },
+                          child: RepaintBoundary(
                             child: Opacity(
                               opacity: (_imageOverlays[i]['opacity'] as double?) ?? 1.0,
                               child: Transform.rotate(
                                 angle: (((_imageOverlays[i]['rotation'] as double?) ?? 0.0) *
-                                        math.pi /
-                                        180.0),
+                                    math.pi /
+                                    180.0),
                                 child: Container(
                                   width: (((_imageOverlays[i]['width'] as double?) ?? 110.0) /
                                           595.0 *
@@ -6835,7 +7245,7 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
         const SizedBox(height: 6),
         Wrap(
           spacing: 6,
-          children: ['Current Page', 'All Pages', 'Custom Range'].map((mode) {
+          children: ['Current Page', 'All Pages', 'Selected Pages', 'Custom Range'].map((mode) {
             return ChoiceChip(
               label: Text(mode, style: const TextStyle(fontSize: 11)),
               selected: _imgPageMode == mode,
@@ -6844,13 +7254,15 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                 _imgPageMode = mode;
                 for (final o in _imageOverlays) {
                   o['applyToAllPages'] = mode == 'All Pages';
-                  o['pageRange'] = mode == 'Custom Range' ? _imgPageCtrl.text.trim() : null;
+                  o['pageRange'] = (mode == 'Custom Range' || mode == 'Selected Pages')
+                      ? _imgPageCtrl.text.trim()
+                      : null;
                 }
               }),
             );
           }).toList(),
         ),
-        if (_imgPageMode == 'Custom Range') ...[
+        if (_imgPageMode == 'Custom Range' || _imgPageMode == 'Selected Pages') ...[
           const SizedBox(height: 6),
           TextField(
             controller: _imgPageCtrl,
@@ -7743,15 +8155,16 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
               ),
             ],
           ),
-          Row(
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            runSpacing: 4,
             children: [
               const Text('Color:', style: TextStyle(fontSize: 11)),
-              const SizedBox(width: 6),
               for (final c in signPalette)
                 GestureDetector(
                   onTap: () => setState(() => _signPenColorVal = c),
                   child: Container(
-                    margin: const EdgeInsets.only(right: 6),
                     width: 18,
                     height: 18,
                     decoration: BoxDecoration(
@@ -7764,6 +8177,11 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                     ),
                   ),
                 ),
+            ],
+          ),
+          Row(
+            children: [
+              const Text('Size:', style: TextStyle(fontSize: 11)),
               Expanded(
                 child: Slider(
                   value: _signTypedFontSize,
@@ -7772,6 +8190,10 @@ class _ToolConfigPromptCardState extends State<ToolConfigPromptCard> {
                   activeColor: AiAgentTheme.primaryActionGreen(context),
                   onChanged: (v) => setState(() => _signTypedFontSize = v),
                 ),
+              ),
+              Text(
+                '${_signTypedFontSize.round()}pt',
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
               ),
             ],
           ),

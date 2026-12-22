@@ -23,7 +23,10 @@ class DashboardHeader extends StatelessWidget {
         : context.l10n.valuedUser;
     final isPro = user?.hasCloudAccess == true;
 
-    return Row(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showProfileLabel = constraints.maxWidth >= 520;
+        return Row(
       children: [
         // User Profile Avatar with Online Ring & Dropdown Trigger
         GestureDetector(
@@ -169,7 +172,7 @@ class DashboardHeader extends StatelessWidget {
                     size: 16,
                     color: AppColors.primaryColor(context),
                   ),
-                  if (MediaQuery.sizeOf(context).width >= 420) ...[
+                  if (showProfileLabel) ...[
                     const SizedBox(width: 5),
                     Text(
                       context.l10n.profileSettings,
@@ -259,6 +262,8 @@ class DashboardHeader extends StatelessWidget {
           ),
         ),
       ],
+    );
+      },
     );
   }
 }

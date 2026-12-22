@@ -29,7 +29,12 @@ class ScannedPageItem {
 }
 
 class ScanToPdfScreen extends StatefulWidget {
-  const ScanToPdfScreen({super.key});
+  final bool returnResultToChat;
+
+  const ScanToPdfScreen({
+    super.key,
+    this.returnResultToChat = false,
+  });
 
   @override
   State<ScanToPdfScreen> createState() => _ScanToPdfScreenState();
@@ -180,6 +185,10 @@ class _ScanToPdfScreenState extends State<ScanToPdfScreen> {
       setState(() => _isProcessing = false);
 
       if (mounted) {
+        if (widget.returnResultToChat && result.document.storagePath != null) {
+          Navigator.of(context).pop(result.document.storagePath);
+          return;
+        }
         PdfSuccessResultSheet.show(
           context,
           document: result.document,

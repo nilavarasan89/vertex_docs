@@ -257,6 +257,7 @@ class _CompressPromptCardState extends State<CompressPromptCard> {
               ('low', 'Low'),
               ('medium', 'Medium'),
               ('high', 'High'),
+              ('extreme', 'Extreme'),
             ].map((entry) {
               final levelKey = entry.$1;
               final levelLabel = entry.$2;

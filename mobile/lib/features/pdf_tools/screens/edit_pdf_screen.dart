@@ -107,6 +107,7 @@ class EditPdfScreen extends StatefulWidget {
   final String? initialFileName;
   final ExternalPdfFile? externalPdfFile;
   final bool autoSaveExternal;
+  final bool returnResultToChat;
 
   const EditPdfScreen({
     super.key,
@@ -114,6 +115,7 @@ class EditPdfScreen extends StatefulWidget {
     this.initialFileName,
     this.externalPdfFile,
     this.autoSaveExternal = false,
+    this.returnResultToChat = false,
   });
 
   @override
@@ -192,6 +194,9 @@ class _EditPdfScreenState extends State<EditPdfScreen> {
 
   // Selected element for manipulation
   String? _selectedElementId;
+  final ValueNotifier<({String id, double x, double y})?> _dragStateNotifier =
+      ValueNotifier<({String id, double x, double y})?>(null);
+  final ValueNotifier<bool> _isDraggingOverlayNotifier = ValueNotifier<bool>(false);
 
   // Form Fields inspection & editing
   PdfFormInspectResult? _inspectedForm;
@@ -240,6 +245,8 @@ class _EditPdfScreenState extends State<EditPdfScreen> {
     _linkUrlController.dispose();
     _linkTextController.dispose();
     _noteController.dispose();
+    _dragStateNotifier.dispose();
+    _isDraggingOverlayNotifier.dispose();
     super.dispose();
   }
 
@@ -1650,6 +1657,11 @@ class _EditPdfScreenState extends State<EditPdfScreen> {
       if (!mounted) return;
       context.read<DocumentProvider>().addDocument(result.document);
 
+      if (widget.returnResultToChat && result.document.storagePath != null) {
+        Navigator.of(context).pop(result.document.storagePath);
+        return;
+      }
+
       await PdfSuccessResultSheet.show(
         context,
         document: result.document,
@@ -2776,10 +2788,18 @@ class _EditPdfScreenState extends State<EditPdfScreen> {
     return Container(
       color: const Color(0xFFE5EDE8),
       child: Center(
-        child: InteractiveViewer(
-          transformationController: _transformController,
-          minScale: 0.5,
-          maxScale: 3.5,
+        child: ValueListenableBuilder<bool>(
+          valueListenable: _isDraggingOverlayNotifier,
+          builder: (context, isDraggingOverlay, child) {
+            return InteractiveViewer(
+              transformationController: _transformController,
+              panEnabled: !isDraggingOverlay,
+              scaleEnabled: !isDraggingOverlay,
+              minScale: 0.5,
+              maxScale: 3.5,
+              child: child!,
+            );
+          },
           child: GestureDetector(
             onTap: () => setState(() => _selectedElementId = null),
             child: RotatedBox(
@@ -2802,77 +2822,79 @@ class _EditPdfScreenState extends State<EditPdfScreen> {
                 ),
                 child: Stack(
                   children: [
-                    // REAL RENDERED PDF CONTENT
+                    // REAL RENDERED PDF CONTENT (isolated in RepaintBoundary)
                     Positioned.fill(
-                      child: isBlankInserted
-                          ? Container(
-                              color: Colors.white,
-                              alignment: Alignment.center,
-                              child: Text(
-                                'Blank Page $_currentPage',
-                                style: const TextStyle(
-                                  color: Color(0xFFC0D2C6),
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            )
-                          : _currentRasterBytes != null
-                          ? Image.memory(
-                              _currentRasterBytes!,
-                              fit: BoxFit.fill,
-                              width: canvasWidth,
-                              height: canvasHeight,
-                              gaplessPlayback: true,
-                            )
-                          : _isPageRendering
-                          ? const Center(
-                              child: SizedBox(
-                                width: 28,
-                                height: 28,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.5,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                    JmEditorTheme.emerald,
+                      child: RepaintBoundary(
+                        child: isBlankInserted
+                            ? Container(
+                                color: Colors.white,
+                                alignment: Alignment.center,
+                                child: Text(
+                                  'Blank Page $_currentPage',
+                                  style: const TextStyle(
+                                    color: Color(0xFFC0D2C6),
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                              ),
-                            )
-                          : Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.picture_as_pdf_outlined,
-                                    color: Colors.grey,
-                                    size: 36,
+                              )
+                            : _currentRasterBytes != null
+                            ? Image.memory(
+                                _currentRasterBytes!,
+                                fit: BoxFit.fill,
+                                width: canvasWidth,
+                                height: canvasHeight,
+                                gaplessPlayback: true,
+                              )
+                            : _isPageRendering
+                            ? const Center(
+                                child: SizedBox(
+                                  width: 28,
+                                  height: 28,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                      JmEditorTheme.emerald,
+                                    ),
                                   ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    _pageRenderError ??
-                                        'Page $_currentPage Preview',
-                                    style: const TextStyle(
-                                      fontSize: 11,
+                                ),
+                              )
+                            : Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.picture_as_pdf_outlined,
                                       color: Colors.grey,
+                                      size: 36,
                                     ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  TextButton(
-                                    onPressed: () =>
-                                        _renderCurrentPage(force: true),
-                                    child: const Text(
-                                      'Retry Rendering',
-                                      style: TextStyle(fontSize: 11),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      _pageRenderError ??
+                                          'Page $_currentPage Preview',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Colors.grey,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: 6),
+                                    TextButton(
+                                      onPressed: () =>
+                                          _renderCurrentPage(force: true),
+                                      child: const Text(
+                                        'Retry Rendering',
+                                        style: TextStyle(fontSize: 11),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
+                      ),
                     ),
 
                     // Render Placed Overlays
                     for (final elem in currentPageElements)
-                      _buildOverlayWidget(elem),
+                      _buildOverlayWidget(elem, canvasWidth, canvasHeight),
 
                     // Floating Action Bubble for Selected Element
                     if (_selectedElementId != null) ...[
@@ -2888,25 +2910,68 @@ class _EditPdfScreenState extends State<EditPdfScreen> {
     );
   }
 
-  Widget _buildOverlayWidget(PdfEditElement elem) {
+  Widget _buildOverlayWidget(
+    PdfEditElement elem,
+    double canvasWidth,
+    double canvasHeight,
+  ) {
     final isSelected = elem.id == _selectedElementId;
 
-    return Positioned(
-      left: elem.x,
-      top: elem.y,
-      child: GestureDetector(
-        onTap: () => setState(() => _selectedElementId = elem.id),
-        onPanUpdate: (details) {
-          setState(() {
-            final idx = _elements.indexWhere((e) => e.id == elem.id);
-            if (idx != -1) {
-              _elements[idx] = elem.copyWith(
-                x: (elem.x + details.delta.dx).clamp(0, 260),
-                y: (elem.y + details.delta.dy).clamp(0, 400),
-              );
-            }
-          });
-        },
+    return ValueListenableBuilder<({String id, double x, double y})?>(
+      valueListenable: _dragStateNotifier,
+      builder: (context, dragState, child) {
+        final isThisDragging = dragState != null && dragState.id == elem.id;
+        final posX = isThisDragging ? dragState.x : elem.x;
+        final posY = isThisDragging ? dragState.y : elem.y;
+
+        return Positioned(
+          left: posX,
+          top: posY,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _selectedElementId = elem.id),
+            onPanStart: (_) {
+              final elemId = elem.id ?? '';
+              _isDraggingOverlayNotifier.value = true;
+              _dragStateNotifier.value = (id: elemId, x: elem.x, y: elem.y);
+            },
+            onPanUpdate: (details) {
+              final elemId = elem.id ?? '';
+              final cur = _dragStateNotifier.value;
+              final baseX = (cur != null && cur.id == elemId) ? cur.x : elem.x;
+              final baseY = (cur != null && cur.id == elemId) ? cur.y : elem.y;
+              final zoom = _transformController.value.getMaxScaleOnAxis().clamp(0.5, 4.0);
+              final elemW = elem.width ?? 100.0;
+              final elemH = elem.height ?? 30.0;
+              final maxX = (canvasWidth - elemW).clamp(0.0, canvasWidth).toDouble();
+              final maxY = (canvasHeight - elemH).clamp(0.0, canvasHeight).toDouble();
+              final nextX = (baseX + details.delta.dx / zoom).clamp(0.0, maxX).toDouble();
+              final nextY = (baseY + details.delta.dy / zoom).clamp(0.0, maxY).toDouble();
+              _dragStateNotifier.value = (id: elemId, x: nextX, y: nextY);
+            },
+            onPanEnd: (_) {
+              final cur = _dragStateNotifier.value;
+              _dragStateNotifier.value = null;
+              _isDraggingOverlayNotifier.value = false;
+              if (cur != null && cur.id == elem.id) {
+                setState(() {
+                  final idx = _elements.indexWhere((e) => e.id == elem.id);
+                  if (idx != -1) {
+                    _elements[idx] = _elements[idx].copyWith(x: cur.x, y: cur.y);
+                    _saveStatus = EditorSaveStatus.unsaved;
+                  }
+                });
+              }
+            },
+            onPanCancel: () {
+              _dragStateNotifier.value = null;
+              _isDraggingOverlayNotifier.value = false;
+            },
+            child: child!,
+          ),
+        );
+      },
+      child: RepaintBoundary(
         child: Container(
           width: elem.width,
           height: elem.height,

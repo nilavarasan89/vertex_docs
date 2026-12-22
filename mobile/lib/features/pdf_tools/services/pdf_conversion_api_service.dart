@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../../../core/network/api_client.dart';
@@ -26,6 +28,38 @@ extension ConversionModeExtension on ConversionMode {
 /// Prefers backend conversion for deep server-side rendering, falling back
 /// seamlessly to genuine client-side OpenXML packaging when offline.
 class PdfConversionApiService {
+  /// Extracts output bytes from inline base64 payload or downloads from Cloud Vault if authorized.
+  static Future<({Uint8List bytes, String docId, SyncStatus syncStatus})?> _resolveOutputBytes(
+    Map response,
+    String fallbackIdPrefix,
+  ) async {
+    final rawBase64 = (response['fileBase64'] ??
+            response['pdfBase64'] ??
+            response['searchablePdfBase64'] ??
+            response['repairedPdfBase64'])
+        ?.toString();
+    final rawDoc = response['document'];
+    final Map<String, dynamic>? docJson =
+        rawDoc is Map ? Map<String, dynamic>.from(rawDoc) : null;
+    final docId = docJson?['id']?.toString() ??
+        '$fallbackIdPrefix-${DateTime.now().millisecondsSinceEpoch}';
+
+    if (rawBase64 != null && rawBase64.isNotEmpty) {
+      return (
+        bytes: base64Decode(rawBase64),
+        docId: docId,
+        syncStatus: docJson != null ? SyncStatus.synced : SyncStatus.localOnly,
+      );
+    }
+
+    if (docJson != null && docJson['id'] != null) {
+      final bytes = await ApiClient.downloadBytes('/documents/$docId/download');
+      return (bytes: bytes, docId: docId, syncStatus: SyncStatus.synced);
+    }
+
+    return null;
+  }
+
   /// Converts PDF to Word DOCX via synchronous endpoint or async background queue
   static Future<PdfConversionResult> convertPdfToWord({
     required File file,
@@ -61,49 +95,50 @@ class PdfConversionApiService {
       final response = await ApiClient.multipartPost(
         '/pdf/pdf-to-word',
         files: [multipartFile],
-        fields: {'mode': mode.apiValue},
+        fields: {'mode': mode.apiValue, 'returnBase64': 'true'},
       );
 
-      if (response is Map && response.containsKey('document')) {
-        onProgress?.call('Synthesizing OpenXML DOCX...', 0.80);
-        final docJson = response['document'] as Map<String, dynamic>;
-        final docId = docJson['id']?.toString() ?? 'docx-${DateTime.now().millisecondsSinceEpoch}';
-        final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-        final localFile = File('${vaultDir.path}/$title.docx');
+      if (response is Map) {
+        final resolved = await _resolveOutputBytes(response, 'docx');
+        if (resolved != null) {
+          onProgress?.call('Synthesizing OpenXML DOCX...', 0.80);
+          final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final localFile = File('${vaultDir.path}/$title.docx');
 
-        onProgress?.call('Preparing download...', 0.92);
-        final bytes = await ApiClient.downloadBytes('/documents/$docId/download');
-        await localFile.writeAsBytes(bytes, flush: true);
+          onProgress?.call('Preparing download...', 0.92);
+          final bytes = resolved.bytes;
+          await localFile.writeAsBytes(bytes, flush: true);
 
-        final extractedContent = await DocxImportService.extractPlainText(localFile);
-        final docModel = DocumentModel(
-          id: docId,
-          title: title,
-          fileName: '$title.docx',
-          content: extractedContent.isNotEmpty ? extractedContent : null,
-          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          fileSizeBytes: bytes.length,
-          storagePath: localFile.path,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-          syncStatus: SyncStatus.synced,
-        );
+          final extractedContent = await DocxImportService.extractPlainText(localFile);
+          final docModel = DocumentModel(
+            id: resolved.docId,
+            title: title,
+            fileName: '$title.docx',
+            content: extractedContent.isNotEmpty ? extractedContent : null,
+            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            fileSizeBytes: bytes.length,
+            storagePath: localFile.path,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            syncStatus: resolved.syncStatus,
+          );
 
-        final paragraphs = response['totalParagraphs'] as int? ?? 1;
-        final rawWarnings = response['warnings'] as List? ?? [];
-        final warnings = rawWarnings.map((w) => w is Map ? (w['message']?.toString() ?? '') : w.toString()).where((s) => s.isNotEmpty).toList();
+          final paragraphs = response['totalParagraphs'] as int? ?? 1;
+          final rawWarnings = response['warnings'] as List? ?? [];
+          final warnings = rawWarnings.map((w) => w is Map ? (w['message']?.toString() ?? '') : w.toString()).where((s) => s.isNotEmpty).toList();
 
-        onProgress?.call('Completed', 1.0);
-        return PdfConversionResult(
-          outputFile: localFile,
-          document: docModel,
-          format: 'docx',
-          metricCount: paragraphs,
-          isBackendGenerated: true,
-          mode: mode.apiValue,
-          warnings: warnings,
-          downloadUrl: '/documents/$docId/download',
-        );
+          onProgress?.call('Completed', 1.0);
+          return PdfConversionResult(
+            outputFile: localFile,
+            document: docModel,
+            format: 'docx',
+            metricCount: paragraphs,
+            isBackendGenerated: true,
+            mode: mode.apiValue,
+            warnings: warnings,
+            downloadUrl: resolved.syncStatus == SyncStatus.synced ? '/documents/${resolved.docId}/download' : null,
+          );
+        }
       }
     } catch (_) {
       // Backend unavailable or offline: proceed to genuine client-side conversion
@@ -155,47 +190,48 @@ class PdfConversionApiService {
       final response = await ApiClient.multipartPost(
         '/pdf/pdf-to-excel',
         files: [multipartFile],
-        fields: {'mode': mode.apiValue},
+        fields: {'mode': mode.apiValue, 'returnBase64': 'true'},
       );
 
-      if (response is Map && response.containsKey('document')) {
-        onProgress?.call('Synthesizing OpenXML XLSX...', 0.80);
-        final docJson = response['document'] as Map<String, dynamic>;
-        final docId = docJson['id']?.toString() ?? 'xlsx-${DateTime.now().millisecondsSinceEpoch}';
-        final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-        final localFile = File('${vaultDir.path}/$title.xlsx');
+      if (response is Map) {
+        final resolved = await _resolveOutputBytes(response, 'xlsx');
+        if (resolved != null) {
+          onProgress?.call('Synthesizing OpenXML XLSX...', 0.80);
+          final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final localFile = File('${vaultDir.path}/$title.xlsx');
 
-        onProgress?.call('Preparing download...', 0.92);
-        final bytes = await ApiClient.downloadBytes('/documents/$docId/download');
-        await localFile.writeAsBytes(bytes, flush: true);
+          onProgress?.call('Preparing download...', 0.92);
+          final bytes = resolved.bytes;
+          await localFile.writeAsBytes(bytes, flush: true);
 
-        final docModel = DocumentModel(
-          id: docId,
-          title: title,
-          fileName: '$title.xlsx',
-          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          fileSizeBytes: bytes.length,
-          storagePath: localFile.path,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-          syncStatus: SyncStatus.synced,
-        );
+          final docModel = DocumentModel(
+            id: resolved.docId,
+            title: title,
+            fileName: '$title.xlsx',
+            mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            fileSizeBytes: bytes.length,
+            storagePath: localFile.path,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            syncStatus: resolved.syncStatus,
+          );
 
-        final rows = response['rowCount'] as int? ?? 1;
-        final rawWarnings = response['warnings'] as List? ?? [];
-        final warnings = rawWarnings.map((w) => w is Map ? (w['message']?.toString() ?? '') : w.toString()).where((s) => s.isNotEmpty).toList();
+          final rows = response['rowCount'] as int? ?? 1;
+          final rawWarnings = response['warnings'] as List? ?? [];
+          final warnings = rawWarnings.map((w) => w is Map ? (w['message']?.toString() ?? '') : w.toString()).where((s) => s.isNotEmpty).toList();
 
-        onProgress?.call('Completed', 1.0);
-        return PdfConversionResult(
-          outputFile: localFile,
-          document: docModel,
-          format: 'xlsx',
-          metricCount: rows,
-          isBackendGenerated: true,
-          mode: mode.apiValue,
-          warnings: warnings,
-          downloadUrl: '/documents/$docId/download',
-        );
+          onProgress?.call('Completed', 1.0);
+          return PdfConversionResult(
+            outputFile: localFile,
+            document: docModel,
+            format: 'xlsx',
+            metricCount: rows,
+            isBackendGenerated: true,
+            mode: mode.apiValue,
+            warnings: warnings,
+            downloadUrl: resolved.syncStatus == SyncStatus.synced ? '/documents/${resolved.docId}/download' : null,
+          );
+        }
       }
     } catch (_) {
       // Fallback to client-side
@@ -246,47 +282,48 @@ class PdfConversionApiService {
       final response = await ApiClient.multipartPost(
         '/pdf/pdf-to-powerpoint',
         files: [multipartFile],
-        fields: {'mode': mode.apiValue},
+        fields: {'mode': mode.apiValue, 'returnBase64': 'true'},
       );
 
-      if (response is Map && response.containsKey('document')) {
-        onProgress?.call('Synthesizing Presentation Slides...', 0.80);
-        final docJson = response['document'] as Map<String, dynamic>;
-        final docId = docJson['id']?.toString() ?? 'pptx-${DateTime.now().millisecondsSinceEpoch}';
-        final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-        final localFile = File('${vaultDir.path}/$title.pptx');
+      if (response is Map) {
+        final resolved = await _resolveOutputBytes(response, 'pptx');
+        if (resolved != null) {
+          onProgress?.call('Synthesizing Presentation Slides...', 0.80);
+          final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final localFile = File('${vaultDir.path}/$title.pptx');
 
-        onProgress?.call('Preparing download...', 0.92);
-        final bytes = await ApiClient.downloadBytes('/documents/$docId/download');
-        await localFile.writeAsBytes(bytes, flush: true);
+          onProgress?.call('Preparing download...', 0.92);
+          final bytes = resolved.bytes;
+          await localFile.writeAsBytes(bytes, flush: true);
 
-        final docModel = DocumentModel(
-          id: docId,
-          title: title,
-          fileName: '$title.pptx',
-          mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-          fileSizeBytes: bytes.length,
-          storagePath: localFile.path,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-          syncStatus: SyncStatus.synced,
-        );
+          final docModel = DocumentModel(
+            id: resolved.docId,
+            title: title,
+            fileName: '$title.pptx',
+            mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            fileSizeBytes: bytes.length,
+            storagePath: localFile.path,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            syncStatus: resolved.syncStatus,
+          );
 
-        final slides = response['totalSlides'] as int? ?? 1;
-        final rawWarnings = response['warnings'] as List? ?? [];
-        final warnings = rawWarnings.map((w) => w is Map ? (w['message']?.toString() ?? '') : w.toString()).where((s) => s.isNotEmpty).toList();
+          final slides = response['totalSlides'] as int? ?? 1;
+          final rawWarnings = response['warnings'] as List? ?? [];
+          final warnings = rawWarnings.map((w) => w is Map ? (w['message']?.toString() ?? '') : w.toString()).where((s) => s.isNotEmpty).toList();
 
-        onProgress?.call('Completed', 1.0);
-        return PdfConversionResult(
-          outputFile: localFile,
-          document: docModel,
-          format: 'pptx',
-          metricCount: slides,
-          isBackendGenerated: true,
-          mode: mode.apiValue,
-          warnings: warnings,
-          downloadUrl: '/documents/$docId/download',
-        );
+          onProgress?.call('Completed', 1.0);
+          return PdfConversionResult(
+            outputFile: localFile,
+            document: docModel,
+            format: 'pptx',
+            metricCount: slides,
+            isBackendGenerated: true,
+            mode: mode.apiValue,
+            warnings: warnings,
+            downloadUrl: resolved.syncStatus == SyncStatus.synced ? '/documents/${resolved.docId}/download' : null,
+          );
+        }
       }
     } catch (_) {
       // Fallback to client-side
@@ -414,6 +451,15 @@ class PdfConversionApiService {
             .last
             .replaceAll(RegExp(r'\.(docx|doc)$', caseSensitive: false), '');
 
+    // Use on-device Unicode TTF conversion directly for DOCX files so Tamil, math symbols,
+    // and extended Unicode characters are rendered faithfully without WinAnsi stripping.
+    if (file.path.toLowerCase().endsWith('.docx')) {
+      return await LocalPdfService.convertWordToPdfOnDevice(
+        file: file,
+        outputTitle: title,
+      );
+    }
+
     // 1. Try Backend Conversion if available
     try {
       final multipartFile = await http.MultipartFile.fromPath('file', file.path);
@@ -422,36 +468,35 @@ class PdfConversionApiService {
         files: [multipartFile],
       );
 
-      if (response is Map && response.containsKey('document')) {
-        final docJson = response['document'] as Map<String, dynamic>;
-        final docId = docJson['id']?.toString() ??
-            'word-pdf-${DateTime.now().millisecondsSinceEpoch}';
-        final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-        final localFile = File('${vaultDir.path}/$title.pdf');
+      if (response is Map) {
+        final resolved = await _resolveOutputBytes(response, 'word-pdf');
+        if (resolved != null) {
+          final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final localFile = File('${vaultDir.path}/$title.pdf');
+          final bytes = resolved.bytes;
+          await localFile.writeAsBytes(bytes, flush: true);
 
-        final bytes = await ApiClient.downloadBytes('/documents/$docId/download');
-        await localFile.writeAsBytes(bytes, flush: true);
+          final meta = response['metadata'] as Map<String, dynamic>?;
+          final totalPages = (response['totalPages'] as int?) ?? (meta?['totalPages'] as int?) ?? 1;
 
-        final meta = response['metadata'] as Map<String, dynamic>?;
-        final totalPages = meta?['totalPages'] as int? ?? 1;
+          final docModel = DocumentModel(
+            id: resolved.docId,
+            title: title,
+            fileName: '$title.pdf',
+            mimeType: 'application/pdf',
+            fileSizeBytes: bytes.length,
+            storagePath: localFile.path,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            syncStatus: resolved.syncStatus,
+          );
 
-        final docModel = DocumentModel(
-          id: docId,
-          title: title,
-          fileName: '$title.pdf',
-          mimeType: 'application/pdf',
-          fileSizeBytes: bytes.length,
-          storagePath: localFile.path,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-          syncStatus: SyncStatus.synced,
-        );
-
-        return LocalPdfResult(
-          document: docModel,
-          pageCount: totalPages,
-          sizeBytes: bytes.length,
-        );
+          return LocalPdfResult(
+            document: docModel,
+            pageCount: totalPages,
+            sizeBytes: bytes.length,
+          );
+        }
       }
     } catch (_) {
       // Backend unavailable or offline: proceed to genuine client-side conversion
@@ -492,36 +537,35 @@ class PdfConversionApiService {
         fields: {'orientation': orientation},
       );
 
-      if (response is Map && response.containsKey('document')) {
-        final docJson = response['document'] as Map<String, dynamic>;
-        final docId = docJson['id']?.toString() ??
-            'excel-pdf-${DateTime.now().millisecondsSinceEpoch}';
-        final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-        final localFile = File('${vaultDir.path}/$title.pdf');
+      if (response is Map) {
+        final resolved = await _resolveOutputBytes(response, 'excel-pdf');
+        if (resolved != null) {
+          final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final localFile = File('${vaultDir.path}/$title.pdf');
+          final bytes = resolved.bytes;
+          await localFile.writeAsBytes(bytes, flush: true);
 
-        final bytes = await ApiClient.downloadBytes('/documents/$docId/download');
-        await localFile.writeAsBytes(bytes, flush: true);
+          final meta = response['metadata'] as Map<String, dynamic>?;
+          final totalPages = (response['totalPages'] as int?) ?? (meta?['totalPages'] as int?) ?? 1;
 
-        final meta = response['metadata'] as Map<String, dynamic>?;
-        final totalPages = meta?['totalPages'] as int? ?? 1;
+          final docModel = DocumentModel(
+            id: resolved.docId,
+            title: title,
+            fileName: '$title.pdf',
+            mimeType: 'application/pdf',
+            fileSizeBytes: bytes.length,
+            storagePath: localFile.path,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            syncStatus: resolved.syncStatus,
+          );
 
-        final docModel = DocumentModel(
-          id: docId,
-          title: title,
-          fileName: '$title.pdf',
-          mimeType: 'application/pdf',
-          fileSizeBytes: bytes.length,
-          storagePath: localFile.path,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-          syncStatus: SyncStatus.synced,
-        );
-
-        return LocalPdfResult(
-          document: docModel,
-          pageCount: totalPages,
-          sizeBytes: bytes.length,
-        );
+          return LocalPdfResult(
+            document: docModel,
+            pageCount: totalPages,
+            sizeBytes: bytes.length,
+          );
+        }
       }
     } catch (_) {
       // Fallback to client-side
@@ -560,36 +604,35 @@ class PdfConversionApiService {
         files: [multipartFile],
       );
 
-      if (response is Map && response.containsKey('document')) {
-        final docJson = response['document'] as Map<String, dynamic>;
-        final docId = docJson['id']?.toString() ??
-            'pptx-pdf-${DateTime.now().millisecondsSinceEpoch}';
-        final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-        final localFile = File('${vaultDir.path}/$title.pdf');
+      if (response is Map) {
+        final resolved = await _resolveOutputBytes(response, 'pptx-pdf');
+        if (resolved != null) {
+          final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final localFile = File('${vaultDir.path}/$title.pdf');
+          final bytes = resolved.bytes;
+          await localFile.writeAsBytes(bytes, flush: true);
 
-        final bytes = await ApiClient.downloadBytes('/documents/$docId/download');
-        await localFile.writeAsBytes(bytes, flush: true);
+          final meta = response['metadata'] as Map<String, dynamic>?;
+          final totalPages = (response['totalPages'] as int?) ?? (meta?['totalPages'] as int?) ?? 1;
 
-        final meta = response['metadata'] as Map<String, dynamic>?;
-        final totalPages = meta?['totalPages'] as int? ?? 1;
+          final docModel = DocumentModel(
+            id: resolved.docId,
+            title: title,
+            fileName: '$title.pdf',
+            mimeType: 'application/pdf',
+            fileSizeBytes: bytes.length,
+            storagePath: localFile.path,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            syncStatus: resolved.syncStatus,
+          );
 
-        final docModel = DocumentModel(
-          id: docId,
-          title: title,
-          fileName: '$title.pdf',
-          mimeType: 'application/pdf',
-          fileSizeBytes: bytes.length,
-          storagePath: localFile.path,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-          syncStatus: SyncStatus.synced,
-        );
-
-        return LocalPdfResult(
-          document: docModel,
-          pageCount: totalPages,
-          sizeBytes: bytes.length,
-        );
+          return LocalPdfResult(
+            document: docModel,
+            pageCount: totalPages,
+            sizeBytes: bytes.length,
+          );
+        }
       }
     } catch (_) {
       // Fallback to client-side
@@ -627,38 +670,37 @@ class PdfConversionApiService {
         fields: {'language': language},
       );
 
-      if (response is Map && response.containsKey('document')) {
-        final docJson = response['document'] as Map<String, dynamic>;
-        final docId = docJson['id']?.toString() ??
-            'ocr-pdf-${DateTime.now().millisecondsSinceEpoch}';
-        final vaultDir = await LocalPdfService.getLocalVaultDirectory();
-        final localFile = File('${vaultDir.path}/$title.pdf');
+      if (response is Map) {
+        final resolved = await _resolveOutputBytes(response, 'ocr-pdf');
+        if (resolved != null) {
+          final vaultDir = await LocalPdfService.getLocalVaultDirectory();
+          final localFile = File('${vaultDir.path}/$title.pdf');
+          final bytes = resolved.bytes;
+          await localFile.writeAsBytes(bytes, flush: true);
 
-        final bytes = await ApiClient.downloadBytes('/documents/$docId/download');
-        await localFile.writeAsBytes(bytes, flush: true);
+          final meta = response['metadata'] as Map<String, dynamic>?;
+          final totalWords = (response['totalWords'] as int?) ?? (meta?['totalWords'] as int?) ?? 0;
+          final scannedPagesCount = (response['scannedPagesCount'] as int?) ?? (meta?['scannedPagesCount'] as int?) ?? 0;
 
-        final meta = response['metadata'] as Map<String, dynamic>?;
-        final totalWords = meta?['totalWords'] as int? ?? 0;
-        final scannedPagesCount = meta?['scannedPagesCount'] as int? ?? 0;
+          final docModel = DocumentModel(
+            id: resolved.docId,
+            title: title,
+            fileName: '$title.pdf',
+            mimeType: 'application/pdf',
+            fileSizeBytes: bytes.length,
+            storagePath: localFile.path,
+            createdAt: DateTime.now(),
+            updatedAt: DateTime.now(),
+            syncStatus: resolved.syncStatus,
+          );
 
-        final docModel = DocumentModel(
-          id: docId,
-          title: title,
-          fileName: '$title.pdf',
-          mimeType: 'application/pdf',
-          fileSizeBytes: bytes.length,
-          storagePath: localFile.path,
-          createdAt: DateTime.now(),
-          updatedAt: DateTime.now(),
-          syncStatus: SyncStatus.synced,
-        );
-
-        return OcrPdfResult(
-          pages: [],
-          totalWords: totalWords,
-          scannedPagesCount: scannedPagesCount,
-          document: docModel,
-        );
+          return OcrPdfResult(
+            pages: [],
+            totalWords: totalWords,
+            scannedPagesCount: scannedPagesCount,
+            document: docModel,
+          );
+        }
       }
     } catch (_) {
       // Fallback to client-side

@@ -8,6 +8,8 @@ class NotificationService {
   static final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
   static bool _isInitialized = false;
+  static void Function(String? payload)? _onNotificationTapped;
+  static final Map<String, DateTime> _recentDownloadNotifications = {};
 
   static const String _channelId = 'vertex_docs_channel';
   static const String _channelName = 'Vertex Docs Notifications';
@@ -21,6 +23,9 @@ class NotificationService {
   static Future<void> initialize({
     void Function(String? payload)? onNotificationTapped,
   }) async {
+    // Keep the latest handler even if the plugin was initialized earlier.
+    _onNotificationTapped = onNotificationTapped;
+
     if (_isInitialized) return;
 
     const androidSettings = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -38,9 +43,7 @@ class NotificationService {
     await _notifications.initialize(
       initSettings,
       onDidReceiveNotificationResponse: (NotificationResponse response) {
-        if (onNotificationTapped != null) {
-          onNotificationTapped(response.payload);
-        }
+        _onNotificationTapped?.call(response.payload);
       },
     );
 
@@ -97,15 +100,71 @@ class NotificationService {
     }
   }
 
-  /// Displays download completion with action payload
+  /// Returns the notification payload if the app was launched from a notification tap
+  /// (e.g., after the app was killed/restarted).
+  static Future<String?> getLaunchPayload() async {
+    try {
+      final details = await _notifications.getNotificationAppLaunchDetails();
+      if (details != null && details.didNotificationLaunchApp) {
+        return details.notificationResponse?.payload;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Displays or updates an ongoing download progress notification.
+  static Future<void> showDownloadProgress({
+    required int id,
+    required String fileName,
+    required int progress,
+    int maxProgress = 100,
+  }) async {
+    try {
+      final androidDetails = AndroidNotificationDetails(
+        _channelId,
+        _channelName,
+        channelDescription: _channelDesc,
+        importance: Importance.low,
+        priority: Priority.low,
+        onlyAlertOnce: true,
+        showProgress: true,
+        maxProgress: maxProgress,
+        progress: progress.clamp(0, maxProgress),
+        ongoing: progress < maxProgress,
+      );
+      final details = NotificationDetails(android: androidDetails);
+      await _notifications.show(
+        id,
+        'Downloading $fileName',
+        '$progress%',
+        details,
+      );
+    } catch (_) {}
+  }
+
+  /// Displays download completion with an action payload. Tapping the
+  /// notification opens the document (wired in `main.dart`).
   static Future<void> showDownloadComplete({
     required String fileName,
     required String filePath,
+    String? location,
+    int? notificationId,
   }) async {
+    final dedupKey = '$fileName|$filePath';
+    final now = DateTime.now();
+    final last = _recentDownloadNotifications[dedupKey];
+    if (last != null && now.difference(last).inSeconds < 3) {
+      return; // Prevent duplicate completion notifications
+    }
+    _recentDownloadNotifications[dedupKey] = now;
+
+    final where = location == null || location.isEmpty
+        ? 'Downloads'
+        : location;
     await showNotification(
-      id: fileName.hashCode.abs() % 100000,
+      id: notificationId ?? (fileName.hashCode.abs() % 100000),
       title: 'Download Complete',
-      body: '$fileName is ready to open.',
+      body: '$fileName saved to $where. Tap to open.',
       payload: filePath,
     );
   }

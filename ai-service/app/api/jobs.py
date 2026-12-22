@@ -11,6 +11,7 @@ from app.schemas.models import (
     ChunkItem,
 )
 from app.security.auth import verify_internal_secret
+from app.services.ocr import process_ocr_document
 from app.services.rag import rag_service
 
 router = APIRouter(tags=["AI Background Processing"])
@@ -22,23 +23,14 @@ async def process_ocr(
     user_id: str = Depends(verify_internal_secret),
 ):
     """
-    Executes OCR text extraction pipeline for scanned or low-fidelity PDF documents.
-    Generates page-aware chunks and returns OCR text.
+    Executes real PDF/image text extraction & OCR pipeline without simulated text.
+    Returns HTTP 501 if real OCR is required and no Tesseract engine is installed.
     """
-    simulated_ocr_text = f"OCR processed text for document {request.document_id} in {request.language}."
-    chunk = ChunkItem(
-        chunk_index=0,
-        page_number=1,
-        heading="OCR Extracted Content",
-        content=f"<!-- page: 1 -->\n{simulated_ocr_text}",
-        token_count=len(simulated_ocr_text.split()),
-        is_ocr=True,
-    )
-    return OcrResponse(
+    return process_ocr_document(
         document_id=request.document_id,
-        text=simulated_ocr_text,
-        page_count=1,
-        chunks=[chunk],
+        file_base64=request.file_base64,
+        force_ocr=request.force_ocr,
+        language=request.language,
     )
 
 
@@ -52,7 +44,7 @@ async def process_summarization(
     """
     text_to_summarize = request.text or f"Document {request.document_id} contents."
 
-    if rag_service.client and not settings.IS_PRODUCTION:
+    if rag_service.client:
         try:
             prompt = (
                 f"Provide a {request.summary_type.lower()} summary of the following document:\n\n"
@@ -106,7 +98,7 @@ async def process_translation(
     """
     input_text = request.text or f"Content from document {request.document_id}."
 
-    if rag_service.client and not settings.IS_PRODUCTION:
+    if rag_service.client:
         try:
             prompt = (
                 f"Translate the following text accurately from {request.source_language} to {request.target_language}:\n\n"

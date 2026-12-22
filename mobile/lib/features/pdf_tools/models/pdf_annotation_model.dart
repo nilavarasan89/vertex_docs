@@ -11,6 +11,7 @@ enum PdfAnnotationType {
   circle,
   line,
   stickyNote,
+  textBox,
 }
 
 /// Represents an individual annotation on a specific PDF page.

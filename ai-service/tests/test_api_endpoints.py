@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import pymupdf
@@ -89,8 +90,33 @@ def test_rag_query_endpoint():
     assert data["citations"][0]["page"] == 1
 
 
-def test_ocr_endpoint():
+def create_blank_scanned_pdf_bytes() -> bytes:
+    doc = pymupdf.open()
+    doc.new_page()
+    b = doc.tobytes()
+    doc.close()
+    return b
+
+
+def test_ocr_endpoint_rejects_missing_file_payload():
     payload = {"document_id": "doc-ocr-1", "language": "eng+tam"}
+    headers = {
+        "X-Internal-Secret": settings.INTERNAL_SERVICE_SECRET,
+        "X-User-Id": "user-456",
+    }
+    response = client.post("/ocr", json=payload, headers=headers)
+    assert response.status_code == 400
+    assert "OCR processed text" not in response.text
+
+
+def test_ocr_endpoint_extracts_real_digital_pdf_text():
+    pdf_bytes = create_test_pdf_bytes()
+    payload = {
+        "document_id": "doc-ocr-digital",
+        "language": "eng",
+        "force_ocr": False,
+        "file_base64": base64.b64encode(pdf_bytes).decode("ascii"),
+    }
     headers = {
         "X-Internal-Secret": settings.INTERNAL_SERVICE_SECRET,
         "X-User-Id": "user-456",
@@ -98,10 +124,47 @@ def test_ocr_endpoint():
     response = client.post("/ocr", json=payload, headers=headers)
     assert response.status_code == 200
     data = response.json()
-    assert data["document_id"] == "doc-ocr-1"
-    assert "OCR processed text" in data["text"]
-    assert len(data["chunks"]) == 1
-    assert data["chunks"][0]["is_ocr"] is True
+    assert data["document_id"] == "doc-ocr-digital"
+    assert "Vertex Docs provides offline encryption and AI search." in data["text"]
+    assert data["page_count"] == 1
+    assert data["chunks"][0]["is_ocr"] is False
+
+
+def test_ocr_endpoint_returns_501_for_scanned_pdf_without_tesseract(monkeypatch):
+    from app.services import ocr as ocr_service
+
+    monkeypatch.setattr(ocr_service, "find_tesseract_binary", lambda: None)
+    scanned_bytes = create_blank_scanned_pdf_bytes()
+    payload = {
+        "document_id": "doc-ocr-scanned",
+        "language": "eng",
+        "force_ocr": False,
+        "file_base64": base64.b64encode(scanned_bytes).decode("ascii"),
+    }
+    headers = {
+        "X-Internal-Secret": settings.INTERNAL_SERVICE_SECRET,
+        "X-User-Id": "user-456",
+    }
+    response = client.post("/ocr", json=payload, headers=headers)
+    assert response.status_code == 501
+    assert "Tesseract" in response.json()["detail"]
+    assert "OCR processed text" not in response.text
+
+
+def test_ocr_endpoint_executes_ocr_runner_on_scanned_pdf():
+    from app.services.ocr import process_ocr_document
+
+    scanned_bytes = create_blank_scanned_pdf_bytes()
+    result = process_ocr_document(
+        document_id="doc-ocr-engine",
+        file_base64=base64.b64encode(scanned_bytes).decode("ascii"),
+        force_ocr=True,
+        language="eng",
+        ocr_runner=lambda img, lang: f"Recognized PNG ({len(img)} bytes, lang={lang})",
+    )
+    assert result.page_count == 1
+    assert result.chunks[0].is_ocr is True
+    assert "Recognized PNG" in result.text
 
 
 def test_summarize_endpoint():

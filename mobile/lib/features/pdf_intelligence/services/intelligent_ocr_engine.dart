@@ -1,15 +1,20 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' show Rect, Offset;
 
+import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart' as sf;
 
+import '../../../core/network/api_client.dart';
 import '../../../core/utils/docx_builder.dart';
 import '../../documents/models/document_model.dart';
+import '../../pdf_tools/services/unicode_pdf_font_helper.dart';
 import '../models/ocr_models.dart';
 import 'language_detection_service.dart';
 
@@ -184,6 +189,7 @@ class IntelligentOcrEngine {
     required OcrMode mode,
     required List<OcrLanguage> languages,
     required OcrAdvancedOptions options,
+    Set<int>? selectedPages,
     Function(OcrStage stage, double progress, int currentPage, int totalPages)? onProgress,
   }) async {
     final sw = Stopwatch()..start();
@@ -204,26 +210,73 @@ class IntelligentOcrEngine {
     // Stage 3: Language Confirmation
     onProgress?.call(OcrStage.detectingLanguages, 0.18, 0, totalPages);
     final primaryLanguage = languages.isNotEmpty ? languages.first : OcrLanguage.english;
+    final activeLanguages = languages.isEmpty
+        ? const <OcrLanguage>[OcrLanguage.english]
+        : languages;
 
-    // Pick ML Kit Script based on primary language
+    // Tamil, Telugu, Malayalam and Kannada have no on-device ML Kit model.
+    // When scanned pages exist for these languages, attempt authorized backend
+    // Tesseract OCR fallback first; if offline/unavailable, surface an honest warning
+    // and never silently substitute English OCR.
+    final unsupportedForScanning = activeLanguages
+        .where((l) => !l.hasOnDeviceModel)
+        .map((l) => l.name)
+        .toSet();
+
+    if (unsupportedForScanning.isNotEmpty && analysis.scannedPages.isNotEmpty) {
+      final cloudResult = await _tryBackendMultilingualOcr(
+        pdfFile: pdfFile,
+        languages: activeLanguages,
+        mode: mode,
+        selectedPages: selectedPages?.toList(),
+        originalDoc: originalDoc,
+        sw: sw,
+        onProgress: onProgress,
+      );
+      if (cloudResult != null) {
+        originalDoc.dispose();
+        return cloudResult;
+      }
+    }
+
+    // Pick the ML Kit script with a dedicated model when one is selected.
     TextRecognitionScript script = TextRecognitionScript.latin;
-    if (primaryLanguage.script == 'devanagari' || languages.any((l) => l.script == 'devanagari')) {
+    if (activeLanguages.any((l) => l.hasOnDeviceModel && l.script == 'devanagari')) {
       script = TextRecognitionScript.devanagiri;
+    } else if (activeLanguages.any((l) => l.script == 'chinese')) {
+      script = TextRecognitionScript.chinese;
+    } else if (activeLanguages.any((l) => l.script == 'japanese')) {
+      script = TextRecognitionScript.japanese;
+    } else if (activeLanguages.any((l) => l.script == 'korean')) {
+      script = TextRecognitionScript.korean;
     }
 
     final recognizer = TextRecognizer(script: script);
     final tempDir = await getTemporaryDirectory();
 
     // Prepare Searchable PDF Document
+    await UnicodePdfFontHelper.ensureLoaded();
+    final useUnicodeFonts = UnicodePdfFontHelper.hasUnicodeFonts;
     final outputPdfDoc = sf.PdfDocument();
-    final font = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
+    final fallbackFont = sf.PdfStandardFont(sf.PdfFontFamily.helvetica, 10);
     final transparentBrush = sf.PdfSolidBrush(sf.PdfColor(0, 0, 0, 0)); // Invisible selectable text layer
 
     final pageOutputs = <OcrPageOutput>[];
+    final extractedTables = <OcrExtractedTable>[];
     final fullTextBuilder = StringBuffer();
     int scannedCount = 0;
     int totalWords = 0;
+    double confidenceSum = 0.0;
+    int confidenceSamples = 0;
     final warnings = <String>[];
+
+    if (unsupportedForScanning.isNotEmpty) {
+      warnings.add(
+        'No on-device OCR model exists for ${unsupportedForScanning.join(', ')}. '
+        'Digital text is extracted exactly; scanned pages keep their original '
+        'visual content and only embedded Latin text is recognised.',
+      );
+    }
 
     // Stage 4: Processing Pages
     for (int i = 0; i < totalPages; i++) {
@@ -235,6 +288,15 @@ class IntelligentOcrEngine {
       final pageWidth = originalPage.size.width;
       final pageHeight = originalPage.size.height;
       outputPdfDoc.pageSettings.size = originalPage.size;
+
+      // If custom page selection is active and this page is not selected,
+      // preserve its original visual appearance without running OCR on it.
+      if (selectedPages != null && !selectedPages.contains(pageNum)) {
+        final template = originalPage.createTemplate();
+        final newPage = outputPdfDoc.pages.add();
+        newPage.graphics.drawPdfTemplate(template, const Offset(0, 0));
+        continue;
+      }
 
       final isScanned = analysis.scannedPages.contains(pageNum);
       String pageText = '';
@@ -252,7 +314,7 @@ class IntelligentOcrEngine {
 
         try {
           await for (final r in Printing.raster(bytes, pages: [i], dpi: dpi)
-              .timeout(const Duration(seconds: 2), onTimeout: (sink) => sink.close())
+              .timeout(const Duration(seconds: 15), onTimeout: (sink) => sink.close())
               .handleError((_) {})) {
             pagePng = await r.toPng();
             rasterWidth = r.width.toDouble();
@@ -317,9 +379,15 @@ class IntelligentOcrEngine {
           // Overlay transparent searchable text directly over recognized positions
           for (final wb in wordBoxes) {
             try {
+              final wbFont = useUnicodeFonts
+                  ? UnicodePdfFontHelper.selectFont(
+                      text: wb.text,
+                      size: wb.height.clamp(6.0, 24.0),
+                    )
+                  : fallbackFont;
               newPage.graphics.drawString(
                 wb.text,
-                font,
+                wbFont,
                 brush: transparentBrush,
                 bounds: Rect.fromLTWH(wb.left, wb.top, wb.width, wb.height),
               );
@@ -362,6 +430,28 @@ class IntelligentOcrEngine {
           : pageText.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
       totalWords += pageWordCount;
 
+      if (options.tableDetection && pageText.trim().isNotEmpty) {
+        final rows = _extractTableRowsFromText(pageText);
+        if (rows.length >= 2) {
+          extractedTables.add(OcrExtractedTable(pageNumber: pageNum, rows: rows));
+        }
+      }
+
+      double? pageConf;
+      if (isScanned) {
+        final confVals = wordBoxes
+            .map((w) => w.confidence)
+            .where((c) => c > 0.0 && c <= 1.0)
+            .toList();
+        if (confVals.isNotEmpty) {
+          pageConf = confVals.reduce((a, b) => a + b) / confVals.length;
+          confidenceSum += pageConf * 100.0;
+          confidenceSamples++;
+        }
+      } else if (pageText.trim().isNotEmpty) {
+        pageConf = 1.0;
+      }
+
       fullTextBuilder.writeln('--- Page $pageNum ---');
       fullTextBuilder.writeln(pageText);
       fullTextBuilder.writeln();
@@ -371,10 +461,11 @@ class IntelligentOcrEngine {
           pageNumber: pageNum,
           text: pageText,
           words: wordBoxes,
-          confidence: isScanned ? 0.92 : 1.0,
+          confidence: pageConf ?? 0.0,
           isScanned: isScanned,
           detectedLanguage: primaryLanguage.name,
-          hasTables: analysis.tablePages.contains(pageNum),
+          hasTables: analysis.tablePages.contains(pageNum) ||
+              extractedTables.any((t) => t.pageNumber == pageNum),
         ),
       );
     }
@@ -412,6 +503,14 @@ class IntelligentOcrEngine {
       paragraphs: paragraphs,
     );
 
+    // Save Extracted Tables XLSX File
+    final xlsxFile = File('${vaultDir.path}/${originalBaseName}_tables_${DateTime.now().millisecondsSinceEpoch}.xlsx');
+    await _saveMinimalXlsx(
+      targetFile: xlsxFile,
+      tables: extractedTables,
+      fallbackText: fullTextBuilder.toString(),
+    );
+
     // Stage 9: Validating Searchable PDF Output
     onProgress?.call(OcrStage.validatingSearchablePdf, 0.95, totalPages, totalPages);
     final verificationDoc = sf.PdfDocument(inputBytes: outputPdfBytes);
@@ -437,6 +536,10 @@ class IntelligentOcrEngine {
       syncStatus: SyncStatus.localOnly,
     );
 
+    final double? avgConfidence = confidenceSamples > 0
+        ? double.parse((confidenceSum / confidenceSamples).toStringAsFixed(1))
+        : null;
+
     return OcrProcessingResult(
       document: docModel,
       pages: pageOutputs,
@@ -444,6 +547,9 @@ class IntelligentOcrEngine {
       searchablePdfPath: searchablePdfFile.path,
       txtFilePath: txtFile.path,
       docxFilePath: docxFile.path,
+      xlsxFilePath: xlsxFile.path,
+      extractedTables: extractedTables,
+      averageConfidence: avgConfidence,
       totalWords: totalWords,
       scannedPagesCount: scannedCount,
       durationMs: sw.elapsedMilliseconds,
@@ -451,5 +557,236 @@ class IntelligentOcrEngine {
       mode: mode,
       warnings: warnings,
     );
+  }
+
+  static List<List<String>> _extractTableRowsFromText(String text) {
+    final rows = <List<String>>[];
+    for (final line in text.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.contains('|') || trimmed.contains('\t') || RegExp(r'\s{3,}').hasMatch(trimmed)) {
+        final cols = trimmed
+            .split(RegExp(r'\||\t|\s{3,}'))
+            .map((c) => c.trim())
+            .where((c) => c.isNotEmpty)
+            .toList();
+        if (cols.length >= 2) {
+          rows.add(cols);
+        }
+      }
+    }
+    return rows;
+  }
+
+  static String _xmlEscape(String input) {
+    return input
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&apos;');
+  }
+
+  static Future<void> _saveMinimalXlsx({
+    required File targetFile,
+    required List<OcrExtractedTable> tables,
+    required String fallbackText,
+  }) async {
+    final rows = <List<String>>[];
+    if (tables.isNotEmpty) {
+      for (final tbl in tables) {
+        rows.add(['Page ${tbl.pageNumber}']);
+        rows.addAll(tbl.rows);
+        rows.add([]);
+      }
+    } else {
+      for (final line in fallbackText.split('\n')) {
+        final t = line.trim();
+        if (t.isNotEmpty) rows.add([t]);
+      }
+    }
+    if (rows.isEmpty) rows.add(['No tabular data extracted']);
+
+    final sheetBuf = StringBuffer()
+      ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
+      ..write('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>');
+    for (int r = 0; r < rows.length; r++) {
+      final rowNum = r + 1;
+      sheetBuf.write('<row r="$rowNum">');
+      for (int c = 0; c < rows[r].length; c++) {
+        final colLetter = String.fromCharCode(65 + (c % 26));
+        sheetBuf.write('<c r="$colLetter$rowNum" t="inlineStr"><is><t>${_xmlEscape(rows[r][c])}</t></is></c>');
+      }
+      sheetBuf.write('</row>');
+    }
+    sheetBuf.write('</sheetData></worksheet>');
+
+    final archive = Archive();
+    void addXml(String name, String content) {
+      final b = utf8.encode(content);
+      archive.addFile(ArchiveFile(name, b.length, b));
+    }
+
+    addXml(
+      '[Content_Types].xml',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      '<Default Extension="xml" ContentType="application/xml"/>'
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+      '</Types>',
+    );
+    addXml(
+      '_rels/.rels',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+      '</Relationships>',
+    );
+    addXml(
+      'xl/workbook.xml',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+      '<sheets><sheet name="OCR_Tables" sheetId="1" r:id="rId1"/></sheets>'
+      '</workbook>',
+    );
+    addXml(
+      'xl/_rels/workbook.xml.rels',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+      '</Relationships>',
+    );
+    addXml('xl/worksheets/sheet1.xml', sheetBuf.toString());
+
+    final zipBytes = ZipEncoder().encode(archive);
+    await targetFile.writeAsBytes(zipBytes, flush: true);
+  }
+
+  static Future<OcrProcessingResult?> _tryBackendMultilingualOcr({
+    required File pdfFile,
+    required List<OcrLanguage> languages,
+    required OcrMode mode,
+    required List<int>? selectedPages,
+    required sf.PdfDocument originalDoc,
+    required Stopwatch sw,
+    void Function(OcrStage stage, double progress, int currentPage, int totalPages)? onProgress,
+  }) async {
+    try {
+      final totalPages = originalDoc.pages.count;
+      onProgress?.call(OcrStage.recognizingText, 0.45, 1, totalPages);
+      final multipartFile = await http.MultipartFile.fromPath('file', pdfFile.path);
+      final fields = <String, String>{
+        'mode': mode == OcrMode.advanced ? 'advanced' : 'standard',
+        'languages': languages.map((l) => l.code).join(','),
+        'includeFiles': 'true',
+        'saveToVault': 'false',
+        if (selectedPages != null && selectedPages.isNotEmpty)
+          'pages': selectedPages.join(','),
+      };
+      final response = await ApiClient.multipartPost(
+        '/ocr/process',
+        files: [multipartFile],
+        fields: fields,
+      );
+      if (response is! Map || response['data'] is! Map) return null;
+      final data = Map<String, dynamic>.from(response['data'] as Map);
+      final fullText = (data['fullText'] ?? '').toString();
+      if (fullText.trim().isEmpty) return null;
+
+      final appDir = await getApplicationDocumentsDirectory();
+      final vaultDir = Directory('${appDir.path}/vault');
+      if (!await vaultDir.exists()) await vaultDir.create(recursive: true);
+      final baseName = pdfFile.path.split(RegExp(r'[\\/]')).last.replaceAll('.pdf', '');
+      final ts = DateTime.now().millisecondsSinceEpoch;
+
+      final searchablePdfFile = File('${vaultDir.path}/${baseName}_searchable_$ts.pdf');
+      final pdfB64 = data['searchablePdfBase64']?.toString();
+      if (pdfB64 != null && pdfB64.isNotEmpty) {
+        await searchablePdfFile.writeAsBytes(base64Decode(pdfB64), flush: true);
+      } else {
+        await pdfFile.copy(searchablePdfFile.path);
+      }
+
+      final txtFile = File('${vaultDir.path}/${baseName}_extracted_$ts.txt');
+      await txtFile.writeAsString(fullText, flush: true);
+
+      final docxFile = File('${vaultDir.path}/${baseName}_word_$ts.docx');
+      final docxB64 = data['docxBase64']?.toString();
+      if (docxB64 != null && docxB64.isNotEmpty) {
+        await docxFile.writeAsBytes(base64Decode(docxB64), flush: true);
+      }
+
+      final xlsxFile = File('${vaultDir.path}/${baseName}_tables_$ts.xlsx');
+      final xlsxB64 = data['xlsxBase64']?.toString();
+      if (xlsxB64 != null && xlsxB64.isNotEmpty) {
+        await xlsxFile.writeAsBytes(base64Decode(xlsxB64), flush: true);
+      }
+
+      final rawPages = (data['pages'] as List?) ?? const [];
+      final pages = rawPages.whereType<Map>().map((m) {
+        final pNum = (m['pageNumber'] as num?)?.toInt() ?? 1;
+        final pText = (m['text'] ?? '').toString();
+        final pConf = (m['confidence'] as num?)?.toDouble() ?? 0.0;
+        return OcrPageOutput(
+          pageNumber: pNum,
+          text: pText,
+          words: const [],
+          confidence: pConf > 1.0 ? pConf / 100.0 : pConf,
+          isScanned: m['isScanned'] == true,
+          detectedLanguage: languages.map((l) => l.name).join(' + '),
+        );
+      }).toList();
+
+      final rawTables = (data['tables'] as List?) ?? const [];
+      final tables = rawTables.whereType<Map>().map((m) {
+        final pNum = (m['pageNumber'] as num?)?.toInt() ?? 1;
+        final rows = ((m['rows'] as List?) ?? const [])
+            .whereType<List>()
+            .map((r) => r.map((c) => c.toString()).toList())
+            .toList();
+        return OcrExtractedTable(pageNumber: pNum, rows: rows);
+      }).toList();
+
+      final warnings = ((data['warnings'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList();
+
+      sw.stop();
+      onProgress?.call(OcrStage.completed, 1.0, totalPages, totalPages);
+
+      final docModel = DocumentModel(
+        id: 'doc_$ts',
+        title: '$baseName (Searchable OCR)',
+        fileName: '${baseName}_searchable_$ts.pdf',
+        fileSizeBytes: await searchablePdfFile.length(),
+        mimeType: 'application/pdf',
+        storagePath: searchablePdfFile.path,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+        syncStatus: SyncStatus.localOnly,
+      );
+
+      return OcrProcessingResult(
+        document: docModel,
+        pages: pages,
+        fullExtractedText: fullText,
+        searchablePdfPath: searchablePdfFile.path,
+        txtFilePath: txtFile.path,
+        docxFilePath: docxFile.existsSync() ? docxFile.path : null,
+        xlsxFilePath: xlsxFile.existsSync() ? xlsxFile.path : null,
+        extractedTables: tables,
+        averageConfidence: (data['averageConfidence'] as num?)?.toDouble(),
+        totalWords: (data['totalWords'] as num?)?.toInt() ?? 0,
+        scannedPagesCount: (data['scannedPagesCount'] as num?)?.toInt() ?? 0,
+        durationMs: sw.elapsedMilliseconds,
+        detectedLanguages: languages,
+        mode: mode,
+        warnings: warnings,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }

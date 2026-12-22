@@ -18,6 +18,7 @@ import '../../pdf_tools/screens/pdf_annotator_screen.dart';
 import '../../pdf_tools/screens/pdf_reader_screen.dart';
 import '../../pdf_tools/screens/request_signatures_screen.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
+import '../../pdf_tools/widgets/continuous_pdf_preview.dart';
 import '../../preview/screens/pdf_preview_screen.dart';
 import '../models/ai_message_model.dart';
 import '../providers/ai_assistant_provider.dart';
@@ -944,7 +945,16 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
 
           const SizedBox(height: 10),
 
-          // Document Preview Box with < > and Fullscreen controls
+          // Continuous Vertical PDF Preview (all pages, thumbnails, zoom, grid, fullscreen)
+          if (path.toLowerCase().endsWith('.pdf'))
+            ContinuousPdfPreviewWidget(
+              filePath: path,
+              fileName: fileName,
+              fileSizeBytes: sizeBytes,
+              onOpenFullscreen: () => _openFullscreenPreview(context, path, fileName),
+            )
+          else
+          // Document Preview Box with < > and Fullscreen controls (non-PDF files)
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(10),
@@ -1451,6 +1461,52 @@ class _CompletedFileResultCardState extends State<CompletedFileResultCard> {
     String path,
     String fileName,
   ) {
+    final file = File(path);
+    if (!file.existsSync()) return;
+    if (path.toLowerCase().endsWith('.pdf')) {
+      final sizeBytes = widget.message.fileSizeBytes ?? file.lengthSync();
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => FullscreenContinuousPdfPreviewScreen(
+            filePath: path,
+            fileName: fileName,
+            fileSizeBytes: sizeBytes,
+            onDownload: () => _downloadFile(context, path),
+            onViewFile: () async {
+              final doc = DocumentModel(
+                id: 'preview_${DateTime.now().millisecondsSinceEpoch}',
+                title: fileName,
+                fileName: fileName,
+                mimeType: 'application/pdf',
+                fileSizeBytes: await file.length(),
+                storagePath: path,
+                createdAt: DateTime.now(),
+                updatedAt: DateTime.now(),
+                syncStatus: SyncStatus.localOnly,
+              );
+              if (!context.mounted) return;
+              await Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => PdfPreviewScreen(document: doc),
+                ),
+              );
+            },
+            onShare: () {
+              if (file.existsSync()) {
+                SharePlus.instance.share(
+                  ShareParams(
+                    files: [XFile(path)],
+                    text: 'Created with VertexAI',
+                  ),
+                );
+              }
+            },
+            onSaveToVault: () => _saveToLocalVault(context, path, fileName),
+          ),
+        ),
+      );
+      return;
+    }
     final previewImg = _pagePreviews[_currentPage];
     if (previewImg != null) {
       showDialog<void>(

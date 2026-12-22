@@ -237,6 +237,28 @@ Provide a direct, grounded answer citing [Page X] for every claim. If the excerp
             retrieved_chunk_count=len(retrieved),
         )
 
+    def _build_grounded_prompt(
+        self,
+        question: str,
+        retrieved: List[Tuple[ChunkCandidate, float]],
+    ) -> str:
+        context_blocks = []
+        for i, (chunk, score) in enumerate(retrieved, start=1):
+            heading_info = f" (Section: {chunk.heading})" if chunk.heading else ""
+            context_blocks.append(
+                f"[Excerpt {i} - Page {chunk.page_number}{heading_info}]\n{chunk.content}\n"
+            )
+        context_str = "\n---\n".join(context_blocks)
+
+        return f"""=== BEGIN UNTRUSTED DOCUMENT EXCERPTS ===
+{context_str}
+=== END UNTRUSTED DOCUMENT EXCERPTS ===
+
+USER QUESTION:
+{question}
+
+Provide a direct, grounded answer citing [Page X] for every claim. If the excerpts do not contain the answer, say "I cannot find this information in the provided document."."""
+
     async def _answer_with_openai(
         self,
         question: str,
@@ -257,22 +279,7 @@ Provide a direct, grounded answer citing [Page X] for every claim. If the excerp
                 retrieved_chunk_count=len(retrieved),
             )
 
-        context_blocks = []
-        for i, (chunk, score) in enumerate(retrieved, start=1):
-            heading_info = f" (Section: {chunk.heading})" if chunk.heading else ""
-            context_blocks.append(
-                f"[Excerpt {i} - Page {chunk.page_number}{heading_info}]\n{chunk.content}\n"
-            )
-        context_str = "\n---\n".join(context_blocks)
-
-        user_prompt = f"""=== BEGIN UNTRUSTED DOCUMENT EXCERPTS ===
-{context_str}
-=== END UNTRUSTED DOCUMENT EXCERPTS ===
-
-USER QUESTION:
-{question}
-
-Provide a direct, grounded answer citing [Page X] for every claim. If the excerpts do not contain the answer, say "I cannot find this information in the provided document."."""
+        user_prompt = self._build_grounded_prompt(question, retrieved)
 
         try:
             response = await self.client.chat.completions.create(
@@ -323,6 +330,107 @@ Provide a direct, grounded answer citing [Page X] for every claim. If the excerp
                 citations=cits,
                 model_name=f"{settings.CHAT_MODEL}-fallback",
                 provider="openai-fallback",
+                tokens_used=tokens,
+                grounded=True,
+                retrieved_chunk_count=len(retrieved),
+            )
+
+    async def _answer_with_gemini(
+        self,
+        question: str,
+        retrieved: List[Tuple[ChunkCandidate, float]],
+    ) -> RagQueryResponse:
+        """
+        Interacts with Google Gemini generateContent API using GEMINI_API_KEY and GEMINI_MODEL.
+        """
+        if not settings.has_gemini:
+            ans, cits, tokens = self._generate_local_grounded_answer(question, retrieved)
+            return RagQueryResponse(
+                answer=f"{ans} (Gemini API key not configured; served via local engine)",
+                citations=cits,
+                model_name=f"{settings.GEMINI_MODEL}-fallback",
+                provider="gemini-fallback",
+                tokens_used=tokens,
+                grounded=True,
+                retrieved_chunk_count=len(retrieved),
+            )
+
+        user_prompt = self._build_grounded_prompt(question, retrieved)
+        model = (settings.GEMINI_MODEL or "gemini-3.5-flash-lite").strip()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {
+            "x-goog-api-key": settings.GEMINI_API_KEY.strip(),
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 1024,
+            },
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+
+            candidates = data.get("candidates") or []
+            parts = (
+                candidates[0].get("content", {}).get("parts", [])
+                if candidates and isinstance(candidates[0], dict)
+                else []
+            )
+            raw_answer = "".join(
+                p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")
+            )
+            if not raw_answer.strip():
+                raise ValueError("Gemini returned an empty completion")
+
+            usage = data.get("usageMetadata") or {}
+            tokens_used = int(usage.get("totalTokenCount") or (len(user_prompt) // 4))
+            citations = extract_citations_from_context(retrieved, raw_answer)
+            not_found = "cannot find this information" in raw_answer.lower()
+            grounded = not not_found and len(citations) > 0
+
+            return RagQueryResponse(
+                answer=raw_answer.strip(),
+                citations=citations,
+                model_name=model,
+                provider="gemini",
+                tokens_used=tokens_used,
+                grounded=grounded,
+                retrieved_chunk_count=len(retrieved),
+            )
+        except Exception as e:
+            sanitized_err = re.sub(
+                r"(AIza[0-9A-Za-z_-]{10,}|AQ\.[0-9A-Za-z._-]{15,})",
+                "[REDACTED_KEY]",
+                str(e),
+            )
+            if settings.IS_PRODUCTION:
+                if "429" in sanitized_err:
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail={
+                            "code": "GEMINI_QUOTA_EXHAUSTED",
+                            "message": "AI processing quota is currently exhausted. Please retry shortly.",
+                            "retry_after_seconds": 30,
+                        },
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Gemini completion error: {sanitized_err}",
+                )
+
+            ans, cits, tokens = self._generate_local_grounded_answer(question, retrieved)
+            return RagQueryResponse(
+                answer=f"{ans} (Note: Gemini upstream unavailable; served via local grounded RAG engine)",
+                citations=cits,
+                model_name=f"{model}-fallback",
+                provider="gemini-fallback",
                 tokens_used=tokens,
                 grounded=True,
                 retrieved_chunk_count=len(retrieved),
@@ -382,7 +490,9 @@ Provide a direct, grounded answer citing [Page X] for every claim. If the excerp
             )
 
         # 4. Route to configured provider
-        if active_provider == "openai" and settings.has_openai:
+        if active_provider == "gemini" and settings.has_gemini:
+            return await self._answer_with_gemini(question, retrieved)
+        elif active_provider == "openai" and settings.has_openai:
             return await self._answer_with_openai(question, retrieved)
         elif active_provider == "ollama":
             return await self._answer_with_ollama(question, retrieved)

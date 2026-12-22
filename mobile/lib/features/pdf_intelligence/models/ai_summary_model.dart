@@ -2,8 +2,10 @@ enum SummaryMode {
   quick,
   detailed,
   bullet,
+  pageWise,
   executive,
   chapter,
+  studyNotes,
   custom,
 }
 
@@ -15,11 +17,15 @@ extension SummaryModeExt on SummaryMode {
       case SummaryMode.detailed:
         return 'Detailed';
       case SummaryMode.bullet:
-        return 'Bullet Points';
+        return 'Key Points';
+      case SummaryMode.pageWise:
+        return 'Page-wise';
       case SummaryMode.executive:
         return 'Executive';
       case SummaryMode.chapter:
         return 'Chapter-wise';
+      case SummaryMode.studyNotes:
+        return 'Study Notes';
       case SummaryMode.custom:
         return 'Custom';
     }
@@ -33,10 +39,14 @@ extension SummaryModeExt on SummaryMode {
         return 'Section-wise explanation, essential context, and conclusions';
       case SummaryMode.bullet:
         return 'Key points and facts formatted in structured bullets';
+      case SummaryMode.pageWise:
+        return 'Page-by-page breakdown with explicit page citations';
       case SummaryMode.executive:
         return 'Objectives, key findings, conclusions & recommendations';
       case SummaryMode.chapter:
         return 'Section-by-section breakdown with page citations';
+      case SummaryMode.studyNotes:
+        return 'Structured concepts, definitions & review notes';
       case SummaryMode.custom:
         return 'Dynamic summary guided by your custom instruction';
     }
@@ -50,10 +60,14 @@ extension SummaryModeExt on SummaryMode {
         return 'DETAILED';
       case SummaryMode.bullet:
         return 'BULLET';
+      case SummaryMode.pageWise:
+        return 'PAGE_WISE';
       case SummaryMode.executive:
         return 'EXECUTIVE';
       case SummaryMode.chapter:
         return 'CHAPTER';
+      case SummaryMode.studyNotes:
+        return 'STUDY_NOTES';
       case SummaryMode.custom:
         return 'CUSTOM';
     }

@@ -17,6 +17,11 @@ enum CompressionPreset {
     'High – Max Compression',
     'Max Space Saved',
     'Prioritizes smaller file size. Stronger downsampling and recompression. Image clarity may decrease.',
+  ),
+  extreme(
+    'Extreme – Minimum Size',
+    'Ultra Compact',
+    'Aggressive downsampling, stream deflation, and metadata stripping to reach tight target sizes.',
   );
 
   final String title;
@@ -124,6 +129,18 @@ class AdvancedCompressionSettings {
           convertToGrayscale: false,
           losslessOptimization: false,
           preserveDocumentQuality: true,
+        );
+      case CompressionPreset.extreme:
+        return const AdvancedCompressionSettings(
+          enableDownsampling: true,
+          targetDpi: 64,
+          jpegQuality: 28,
+          optimizeImages: true,
+          removeUnusedResources: true,
+          removeMetadata: true,
+          convertToGrayscale: false,
+          losslessOptimization: false,
+          preserveDocumentQuality: false,
         );
     }
   }

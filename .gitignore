@@ -100,3 +100,8 @@ venv/
 ENV/
 *.egg-info/
 
+
+# --- Local workspace junk / credentials ---
+.wrangler/
+taskflow/
+*.lnk

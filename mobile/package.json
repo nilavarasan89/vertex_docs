@@ -1,0 +1,11 @@
+{
+  "name": "vertex_docs_mobile",
+  "private": true,
+  "description": "Helper scripts to launch and test the Vertex Docs Flutter mobile app via npm.",
+  "scripts": {
+    "dev": "flutter run",
+    "dev:chrome": "flutter run -d chrome",
+    "analyze": "flutter analyze",
+    "test": "flutter test"
+  }
+}

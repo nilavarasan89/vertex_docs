@@ -1,8 +1,19 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vertexdoxs/core/constants/app_constants.dart';
 import 'package:vertexdoxs/core/localization/app_localizations.dart';
+import 'package:vertexdoxs/core/network/api_client.dart';
+import 'package:vertexdoxs/core/storage/preference_storage.dart';
 import 'package:vertexdoxs/core/theme/theme_provider.dart';
+import 'package:vertexdoxs/features/ai_assistant/providers/ai_assistant_provider.dart';
+import 'package:vertexdoxs/features/ai_assistant/screens/ai_chat_screen.dart';
 import 'package:vertexdoxs/features/auth/models/user_model.dart';
 import 'package:vertexdoxs/features/auth/providers/auth_provider.dart';
 import 'package:vertexdoxs/features/documents/providers/document_provider.dart';
@@ -43,6 +54,12 @@ class FakeAuthProvider extends ChangeNotifier implements AuthProvider {
     notifyListeners();
     return true;
   }
+
+  @override
+  Future<bool> ensureConsentStateLoaded() async => _user?.cloudAiConsent == true;
+
+  @override
+  bool get hasValidCloudAiConsent => _user?.cloudAiConsent == true;
 
   // Stubs for AuthProvider interface
   @override
@@ -353,6 +370,239 @@ void main() {
       // Success SnackBar must be shown
       expect(find.text('Cloud AI processing enabled.'), findsOneWidget);
       expect(find.text('Enabled (Google Gemini & OpenAI)'), findsOneWidget);
+    });
+  });
+
+  group('Cloud AI Consent Persistence, Sync & Local Tool Regression Tests', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({
+        AppConstants.keyAccessToken: 'test-access-token',
+        AppConstants.keyRefreshToken: 'test-refresh-token',
+      });
+      PreferenceStorage.resetForTesting();
+    });
+
+    tearDown(() {
+      ApiClient.resetHttpClientForTesting();
+    });
+
+    test('persists consent per user across policy check, profile name update, and backend sync', () async {
+      final auth = AuthProvider();
+      auth.setCurrentUserForTesting(
+        UserModel(
+          id: 'user-persist-1',
+          email: 'persist@example.com',
+          fullName: 'Persist User',
+          cloudAiConsent: false,
+        ),
+      );
+
+      ApiClient.setHttpClientForTesting(
+        MockClient((req) async {
+          if (req.url.path.endsWith('/auth/consent/cloud-ai')) {
+            final body = jsonDecode(req.body) as Map<String, dynamic>;
+            final granted = body['consent'] == true;
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'cloudAiConsent': granted,
+                  'cloudAiConsentAt': granted ? DateTime.now().toIso8601String() : null,
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      // Grant consent
+      final granted = await auth.updateCloudAiConsent(true);
+      expect(granted, isTrue);
+      expect(auth.hasValidCloudAiConsent, isTrue);
+
+      // Verify persisted per-user state
+      final stored = await PreferenceStorage.getCloudAiConsentForUser('user-persist-1');
+      expect(stored, isNotNull);
+      expect(stored!.consented, isTrue);
+      expect(stored.pendingSync, isFalse);
+
+      // Profile name update must preserve cloudAiConsent
+      await auth.updateLocalProfileName('Updated Name');
+      expect(auth.currentUser?.fullName, 'Updated Name');
+      expect(auth.hasValidCloudAiConsent, isTrue);
+
+      // Policy version mismatch invalidates consent
+      await PreferenceStorage.saveCloudAiConsentForUser(
+        'user-persist-1',
+        consented: true,
+        consentedAt: DateTime.now(),
+        policyVersion: '0.9.0',
+        pendingSync: false,
+      );
+      final validAfterPolicyChange = await auth.ensureConsentStateLoaded();
+      expect(validAfterPolicyChange, isFalse);
+      expect(auth.hasValidCloudAiConsent, isFalse);
+    });
+
+    testWidgets('concurrent CloudAiConsentDialog.show calls only open one dialog', (tester) async {
+      late Future<bool> f1;
+      late Future<bool> f2;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  f1 = CloudAiConsentDialog.show(context);
+                  f2 = CloudAiConsentDialog.show(context);
+                },
+                child: const Text('Trigger Duplicate'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Trigger Duplicate'));
+      await tester.pumpAndSettle();
+
+      // Only one dialog must be visible
+      expect(find.text('Cloud AI Consent'), findsOneWidget);
+
+      await tester.tap(find.text('Enable Cloud AI'));
+      await tester.pumpAndSettle();
+
+      expect(await f1, isTrue);
+      expect(await f2, isTrue);
+      expect(find.text('Cloud AI Consent'), findsNothing);
+    });
+
+    test('local PDF tools do not require Cloud AI consent while Cloud AI queries do', () {
+      final aiProvider = AiAssistantProvider();
+
+      // Local PDF tools must NOT trigger Cloud AI consent
+      expect(aiProvider.requiresCloudAiConsentForPrompt('compress this PDF'), isFalse);
+      expect(aiProvider.requiresCloudAiConsentForPrompt('merge these PDFs'), isFalse);
+      expect(aiProvider.requiresCloudAiConsentForPrompt('split pages 1-3'), isFalse);
+      expect(aiProvider.requiresCloudAiConsentForPrompt('protect this PDF with password'), isFalse);
+      expect(aiProvider.requiresCloudAiConsentForPrompt('rotate PDF 90 degrees'), isFalse);
+
+      // Cloud AI queries & Cloud AI tools MUST require consent
+      expect(aiProvider.requiresCloudAiConsentForPrompt('summarize this PDF'), isTrue);
+      expect(aiProvider.requiresCloudAiConsentForPrompt('translate this PDF to Spanish'), isTrue);
+      expect(aiProvider.requiresCloudAiConsentForPrompt('explain what this contract means'), isTrue);
+    });
+
+    testWidgets('AiChatScreen prompts consent once for Cloud AI, never repeats after Enable, and skips for local PDF tools', (tester) async {
+      final user = UserModel(
+        id: 'u-chat-1',
+        email: 'chat@example.com',
+        fullName: 'Chat User',
+        cloudAiConsent: false,
+      );
+      final fakeAuth = FakeAuthProvider(user);
+      final aiProvider = AiAssistantProvider();
+
+      ApiClient.setHttpClientForTesting(
+        MockClient((req) async {
+          if (req.url.path.endsWith('/assistant/conversations')) {
+            return http.Response(jsonEncode({'data': []}), 200);
+          }
+          if (req.url.path.endsWith('/assistant/usage')) {
+            return http.Response(
+              jsonEncode({
+                'data': {
+                  'plan': 'FREE',
+                  'tierName': 'Free Tier',
+                  'date': '2026-12-09',
+                  'messagesUsed': 0,
+                  'messagesRemaining': 20,
+                  'dailyMessageLimit': 20,
+                  'voiceMinutesUsed': 0.0,
+                  'voiceMinutesRemaining': 5.0,
+                  'dailyVoiceMinutes': 5.0,
+                },
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/assistant/status')) {
+            return http.Response(
+              jsonEncode({'data': {'online': true, 'configured': true}}),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/assistant/chat')) {
+            return http.Response(
+              jsonEncode({
+                'data': {
+                  'conversationId': 'conv-1',
+                  'explanation': 'Here is a helpful Cloud AI response.',
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthProvider>.value(value: fakeAuth),
+            ChangeNotifierProvider<AiAssistantProvider>.value(value: aiProvider),
+            ChangeNotifierProvider<DocumentProvider>(create: (_) => DocumentProvider()),
+            ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider()),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            locale: const Locale('en'),
+            home: const AiChatScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // 1. Send a local PDF tool command while consent is FALSE -> NO consent dialog!
+      await tester.enterText(find.byType(TextField), 'compress this PDF');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('Cloud AI Consent'), findsNothing);
+      expect(fakeAuth.currentUser?.cloudAiConsent, isFalse);
+
+      // 2. Send a Cloud AI query -> Consent dialog appears ONCE
+      await tester.enterText(find.byType(TextField), 'explain how PDF encryption works');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('Cloud AI Consent'), findsOneWidget);
+
+      // Tap "Enable Cloud AI"
+      await tester.tap(find.text('Enable Cloud AI'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(fakeAuth.currentUser?.cloudAiConsent, isTrue);
+      expect(find.text('Cloud AI Consent'), findsNothing);
+
+      // 3. Send a second Cloud AI message -> Consent dialog MUST NOT appear again
+      await tester.enterText(find.byType(TextField), 'explain what PDF/A means');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('Cloud AI Consent'), findsNothing);
     });
   });
 }

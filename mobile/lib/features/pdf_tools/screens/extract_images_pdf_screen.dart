@@ -522,28 +522,35 @@ class _ExtractImagesPdfScreenState extends State<ExtractImagesPdfScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${res.totalFound} Images Extracted',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 18,
-                            color: AppColors.textColor(context),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${res.totalFound} Images Extracted',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 18,
+                              color: AppColors.textColor(context),
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Total size: ${(res.totalSizeBytes / 1024).toStringAsFixed(1)} KB',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: AppColors.textSecondaryColor(context),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Total size: ${(res.totalSizeBytes / 1024).toStringAsFixed(1)} KB',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: AppColors.textSecondaryColor(context),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                    if (res.zipFile != null)
+                    if (res.zipFile != null) ...[
+                      const SizedBox(width: 8),
                       OutlinedButton.icon(
                         onPressed: _openZipArchive,
                         icon: const Icon(Icons.folder_zip, size: 16),
@@ -553,10 +560,15 @@ class _ExtractImagesPdfScreenState extends State<ExtractImagesPdfScreen> {
                           side: const BorderSide(color: AppColors.primary),
                         ),
                       ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 14),
-                Row(
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     TextButton.icon(
                       onPressed: allSelected
@@ -568,7 +580,6 @@ class _ExtractImagesPdfScreenState extends State<ExtractImagesPdfScreen> {
                       ),
                       label: Text(allSelected ? 'Deselect All' : 'Select All'),
                     ),
-                    const Spacer(),
                     FilledButton.icon(
                       onPressed: _selectedImageIndices.isEmpty
                           ? null

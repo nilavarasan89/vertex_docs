@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -850,11 +851,86 @@ class _VectorShapeThumbnailPainter extends CustomPainter {
         canvas.drawRect(rect, strokePaint);
         break;
 
+      case ShapeType.square:
+        final side = math.min(size.width, size.height);
+        final sqRect = Rect.fromLTWH(
+          (size.width - side) / 2,
+          (size.height - side) / 2,
+          side,
+          side,
+        );
+        if (shape.fillMode != ShapeFillMode.transparent) {
+          canvas.drawRect(sqRect, fillPaint);
+        }
+        canvas.drawRect(sqRect, strokePaint);
+        break;
+
+      case ShapeType.freehand:
+        final pts = shape.freehandPoints;
+        final freePath = Path();
+        if (pts != null && pts.length >= 2) {
+          freePath.moveTo(
+            pts.first.dx.clamp(0.0, 1.0) * size.width,
+            pts.first.dy.clamp(0.0, 1.0) * size.height,
+          );
+          for (int i = 1; i < pts.length; i++) {
+            freePath.lineTo(
+              pts[i].dx.clamp(0.0, 1.0) * size.width,
+              pts[i].dy.clamp(0.0, 1.0) * size.height,
+            );
+          }
+        } else {
+          freePath.moveTo(0, size.height * 0.7);
+          freePath.cubicTo(
+            size.width * 0.35,
+            0,
+            size.width * 0.65,
+            size.height,
+            size.width,
+            size.height * 0.3,
+          );
+        }
+        canvas.drawPath(freePath, strokePaint);
+        break;
+
       case ShapeType.circle:
+      case ShapeType.oval:
         if (shape.fillMode != ShapeFillMode.transparent) {
           canvas.drawOval(rect, fillPaint);
         }
         canvas.drawOval(rect, strokePaint);
+        break;
+
+      case ShapeType.triangle:
+        final tri = Path()
+          ..moveTo(size.width / 2, 0)
+          ..lineTo(size.width, size.height)
+          ..lineTo(0, size.height)
+          ..close();
+        if (shape.fillMode != ShapeFillMode.transparent) {
+          canvas.drawPath(tri, fillPaint);
+        }
+        canvas.drawPath(tri, strokePaint);
+        break;
+
+      case ShapeType.polygon:
+        final hex = Path();
+        final cx = size.width / 2;
+        final cy = size.height / 2;
+        for (int i = 0; i < 6; i++) {
+          final a = (math.pi / 3) * i - math.pi / 2;
+          final pt = Offset(cx + cx * math.cos(a), cy + cy * math.sin(a));
+          if (i == 0) {
+            hex.moveTo(pt.dx, pt.dy);
+          } else {
+            hex.lineTo(pt.dx, pt.dy);
+          }
+        }
+        hex.close();
+        if (shape.fillMode != ShapeFillMode.transparent) {
+          canvas.drawPath(hex, fillPaint);
+        }
+        canvas.drawPath(hex, strokePaint);
         break;
 
       case ShapeType.line:

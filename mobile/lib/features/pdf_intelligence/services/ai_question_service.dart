@@ -17,6 +17,7 @@ class AiQuestionService {
     List<QuestionType>? questionTypes,
     QuestionDifficulty difficulty = QuestionDifficulty.medium,
     int count = 5,
+    String language = 'English',
     String? pageRange,
   }) async {
     final types = questionTypes ??
@@ -31,6 +32,7 @@ class AiQuestionService {
       final fields = <String, String>{
         'count': count.toString(),
         'difficulty': difficulty.apiValue,
+        'language': language,
         'questionTypes': jsonEncode(types.map((t) => t.apiValue).toList()),
       };
       if (documentId != null) {

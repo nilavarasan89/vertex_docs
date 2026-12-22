@@ -45,3 +45,26 @@ def test_empty_user_id_rejected():
     )
     assert response.status_code == 400
     assert "X-User-Id header is required" in response.json()["detail"]
+
+
+def test_production_cors_rejects_wildcard_and_credentials_combination():
+    from app.main import build_cors_config
+
+    with pytest.raises(RuntimeError):
+        build_cors_config(raw_origins="*", env_name="production")
+
+    with pytest.raises(RuntimeError):
+        build_cors_config(raw_origins="", env_name="production")
+
+    dev_wild = build_cors_config(raw_origins="*", env_name="development")
+    assert dev_wild["allow_credentials"] is False
+
+    prod_valid = build_cors_config(
+        raw_origins="https://jm-vertex-docs-admin.onrender.com,https://vertexdocs.com",
+        env_name="production",
+    )
+    assert prod_valid["allow_origins"] == [
+        "https://jm-vertex-docs-admin.onrender.com",
+        "https://vertexdocs.com",
+    ]
+    assert prod_valid["allow_credentials"] is True

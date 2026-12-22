@@ -19,5 +19,4 @@ async def health_check():
         "embedding_model": embedder.model_name,
         "embedding_dimension": embedder.dimension,
         "chat_model": settings.active_chat_model,
-        "local_llm_base_url": settings.LOCAL_LLM_BASE_URL,
     }

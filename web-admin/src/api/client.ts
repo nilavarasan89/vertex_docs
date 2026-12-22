@@ -25,28 +25,38 @@ export function clearStoredTokens() {
   localStorage.removeItem(REFRESH_KEY);
 }
 
+let refreshInFlight: Promise<string | null> | null = null;
+
 async function tryRefresh(): Promise<string | null> {
-  const { refreshToken } = getStoredTokens();
-  if (!refreshToken) return null;
-  try {
-    const res = await fetch(`${API_BASE}/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    if (!res.ok) {
-      clearStoredTokens();
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async () => {
+    const { refreshToken } = getStoredTokens();
+    if (!refreshToken) return null;
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!res.ok) {
+        clearStoredTokens();
+        return null;
+      }
+      const json = await res.json();
+      if (json.accessToken && json.refreshToken) {
+        setStoredTokens(json.accessToken, json.refreshToken);
+        return json.accessToken;
+      }
+    } catch {
       return null;
     }
-    const json = await res.json();
-    if (json.accessToken && json.refreshToken) {
-      setStoredTokens(json.accessToken, json.refreshToken);
-      return json.accessToken;
-    }
-  } catch {
     return null;
-  }
-  return null;
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+
+  return refreshInFlight;
 }
 
 export class ApiError extends Error {

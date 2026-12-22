@@ -20,6 +20,7 @@ class LanguageDetectionService {
     int devanagariChars = 0;
     int teluguChars = 0;
     int malayalamChars = 0;
+    int kannadaChars = 0;
     int latinChars = 0;
     int totalLetters = 0;
 
@@ -35,6 +36,9 @@ class LanguageDetectionService {
         totalLetters++;
       } else if (rune >= 0x0D00 && rune <= 0x0D7F) {
         malayalamChars++;
+        totalLetters++;
+      } else if (rune >= 0x0C80 && rune <= 0x0CFF) {
+        kannadaChars++;
         totalLetters++;
       } else if ((rune >= 0x0041 && rune <= 0x005A) ||
           (rune >= 0x0061 && rune <= 0x007A) ||
@@ -59,6 +63,7 @@ class LanguageDetectionService {
     final double devanagariRatio = devanagariChars / totalLetters;
     final double teluguRatio = teluguChars / totalLetters;
     final double malayalamRatio = malayalamChars / totalLetters;
+    final double kannadaRatio = kannadaChars / totalLetters;
     final double latinRatio = latinChars / totalLetters;
 
     final detected = <OcrLanguage>[];
@@ -68,6 +73,7 @@ class LanguageDetectionService {
     if (devanagariRatio >= 0.05) detected.add(OcrLanguage.hindi);
     if (teluguRatio >= 0.05) detected.add(OcrLanguage.telugu);
     if (malayalamRatio >= 0.05) detected.add(OcrLanguage.malayalam);
+    if (kannadaRatio >= 0.05) detected.add(OcrLanguage.kannada);
 
     // If Latin script is present, identify European language (English, Spanish, French, German)
     if (latinRatio >= 0.05 || detected.isEmpty) {

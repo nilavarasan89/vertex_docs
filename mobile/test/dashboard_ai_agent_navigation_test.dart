@@ -63,7 +63,7 @@ void main() {
 
       // Check that VertexAiDashboardScreen is displayed
       expect(find.byType(VertexAiDashboardScreen), findsOneWidget);
-      expect(find.text('Meet Vertex AI'), findsOneWidget);
+      expect(find.text('AI Chatbot'), findsOneWidget);
     },
   );
 }

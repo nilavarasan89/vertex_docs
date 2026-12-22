@@ -32,3 +32,11 @@ yarn-error.log*
 .idea/
 .DS_Store
 Thumbs.db
+
+# All environment files
+.env*
+!.env.example
+!.env.production.example
+
+# Test coverage
+coverage/

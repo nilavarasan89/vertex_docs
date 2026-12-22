@@ -268,7 +268,9 @@ void main() {
       });
       await tester.pump();
 
-      expect(find.text('Add Image'), findsOneWidget);
+      expect(find.text('Device File'), findsOneWidget);
+      expect(find.text('Gallery'), findsOneWidget);
+      expect(find.text('Vault'), findsOneWidget);
       expect(find.text('Add Stamp'), findsOneWidget);
       expect(find.text('Apply to PDF'), findsOneWidget);
       expect(tester.takeException(), isNull);

@@ -77,6 +77,8 @@ class _NUpPdfScreenState extends State<NUpPdfScreen> {
         return 4;
       case NUpLayout.sixUp:
         return 6;
+      case NUpLayout.eightUp:
+        return 8;
       case NUpLayout.nineUp:
         return 9;
     }

@@ -80,13 +80,13 @@ Updated and created 8 production-grade documentation files:
 ## 4. Security Audit & Credential Scrubbing
 
 - **Exposed Credentials Remediation**:
-  - Pre-existing historical AWS credentials (`AKIATQ4X7OVMBQ2HLA6B`) located in `backend/.env.example` were removed and replaced with safe placeholder documentation (`your-aws-access-key-id`).
+  - Pre-existing historical AWS credentials (`AKIA****************LA6B (redacted historical key)`) located in `backend/.env.example` were removed and replaced with safe placeholder documentation (`your-aws-access-key-id`).
   - Added `*.dump` and `*.db` exclusions to root `.gitignore`.
 - **Git Tracking Verification**:
   - Verified `git ls-files` tracks 0 `.env` files.
   - Verified `git status --ignored` correctly ignores all `.env`, `.dump`, `key.properties`, and keystores.
 - **Recommended Action**:
-  - Formally rotate the historical IAM user key `AKIATQ4X7OVMBQ2HLA6B` in the AWS IAM Console to ensure defense-in-depth.
+  - Formally rotate the historical IAM user key `AKIA****************LA6B (redacted historical key)` in the AWS IAM Console to ensure defense-in-depth.
 
 ---
 
@@ -126,7 +126,7 @@ nothing to commit, working tree clean
 ## 7. Next Steps & Ongoing Maintenance
 
 1. **Render Continuous Deployment**: Render will automatically trigger a production build from commit `75cc01d` on branch `main`.
-2. **AWS IAM Key Rotation**: Ensure the development key `AKIATQ4X7OVMBQ2HLA6B` is rotated or deactivated in the AWS Console.
+2. **AWS IAM Key Rotation**: Ensure the development key `AKIA****************LA6B (redacted historical key)` is rotated or deactivated in the AWS Console.
 3. **Android Play Store Release**: When ready for Play Store distribution, generate the release App Bundle via:
    ```bash
    cd mobile && flutter build appbundle --release

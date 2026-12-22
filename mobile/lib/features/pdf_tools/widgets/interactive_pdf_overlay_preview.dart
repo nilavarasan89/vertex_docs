@@ -61,6 +61,14 @@ class _InteractivePdfOverlayPreviewState
   bool _isLoadingRaster = false;
   double _pdfPageWidth = 595.28; // Default A4
   double _pdfPageHeight = 841.89;
+  final TransformationController _transformController = TransformationController();
+  bool _isDraggingElement = false;
+
+  @override
+  void dispose() {
+    _transformController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -166,28 +174,34 @@ class _InteractivePdfOverlayPreviewState
       children: [
         // Header & Quick Presets
         Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Row(
-              children: [
-                const Icon(
-                  Icons.touch_app_rounded,
-                  color: AppColors.primary,
-                  size: 18,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '${widget.label} Placement on Page ${widget.currentPage}',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: AppColors.textPrimary,
+            Expanded(
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.touch_app_rounded,
+                    color: AppColors.primary,
+                    size: 18,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '${widget.label} Placement on Page ${widget.currentPage}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
             if (widget.totalPages > 1 && widget.onPageChanged != null)
               Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
                     icon: const Icon(Icons.chevron_left_rounded, size: 20),
@@ -287,10 +301,16 @@ class _InteractivePdfOverlayPreviewState
               final elemScreenW = max(30.0, widget.elementWidth * scale);
               final elemScreenH = max(20.0, widget.elementHeight * scale);
 
-              return Center(
-                child: Container(
-                  width: renderW,
-                  height: renderH,
+              return InteractiveViewer(
+                transformationController: _transformController,
+                panEnabled: !_isDraggingElement,
+                scaleEnabled: !_isDraggingElement,
+                minScale: 1.0,
+                maxScale: 3.5,
+                child: Center(
+                  child: Container(
+                    width: renderW,
+                    height: renderH,
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(4),
@@ -369,9 +389,26 @@ class _InteractivePdfOverlayPreviewState
                         width: elemScreenW,
                         height: elemScreenH,
                         child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onPanStart: (_) {
+                            if (!_isDraggingElement) {
+                              setState(() => _isDraggingElement = true);
+                            }
+                          },
+                          onPanEnd: (_) {
+                            if (_isDraggingElement) {
+                              setState(() => _isDraggingElement = false);
+                            }
+                          },
+                          onPanCancel: () {
+                            if (_isDraggingElement) {
+                              setState(() => _isDraggingElement = false);
+                            }
+                          },
                           onPanUpdate: (details) {
-                            final deltaPdfX = details.delta.dx / scale;
-                            final deltaPdfY = details.delta.dy / scale;
+                            final zoom = _transformController.value.getMaxScaleOnAxis().clamp(1.0, 5.0);
+                            final deltaPdfX = details.delta.dx / (scale * zoom);
+                            final deltaPdfY = details.delta.dy / (scale * zoom);
 
                             final newX = (widget.elementX + deltaPdfX)
                                 .clamp(
@@ -445,9 +482,25 @@ class _InteractivePdfOverlayPreviewState
                                   right: 0,
                                   bottom: 0,
                                   child: GestureDetector(
+                                    onPanStart: (_) {
+                                      if (!_isDraggingElement) {
+                                        setState(() => _isDraggingElement = true);
+                                      }
+                                    },
+                                    onPanEnd: (_) {
+                                      if (_isDraggingElement) {
+                                        setState(() => _isDraggingElement = false);
+                                      }
+                                    },
+                                    onPanCancel: () {
+                                      if (_isDraggingElement) {
+                                        setState(() => _isDraggingElement = false);
+                                      }
+                                    },
                                     onPanUpdate: (details) {
-                                      final deltaW = details.delta.dx / scale;
-                                      final deltaH = details.delta.dy / scale;
+                                      final zoom = _transformController.value.getMaxScaleOnAxis().clamp(1.0, 5.0);
+                                      final deltaW = details.delta.dx / (scale * zoom);
+                                      final deltaH = details.delta.dy / (scale * zoom);
 
                                       final newW =
                                           (widget.elementWidth + deltaW).clamp(
@@ -495,6 +548,7 @@ class _InteractivePdfOverlayPreviewState
                     ],
                   ),
                 ),
+              ),
               );
             },
           ),

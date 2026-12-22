@@ -9,6 +9,7 @@ import '../../pdf_intelligence/models/ocr_models.dart';
 import '../../pdf_intelligence/services/intelligent_ocr_engine.dart';
 import '../../pdf_tools/services/extraction_format_engine.dart';
 import '../../pdf_tools/services/local_pdf_service.dart';
+import '../../pdf_tools/widgets/continuous_pdf_preview.dart';
 import '../providers/ai_assistant_provider.dart';
 import '../widgets/vertex_tool_scaffold.dart';
 
@@ -42,9 +43,17 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
   // Options matching Reference Image 4
   bool _extractTextAndImages = false;
   String _selectedLanguage = 'Auto Detect';
-  String _pageRangeMode = 'All Pages';
+  final Set<String> _selectedLanguages = <String>{'English'};
+  bool _handwritingRecognition = false;
+  bool _tableExtraction = true;
+  bool _autoImageEnhancement = true;
+  bool _autoRotateDeskew = true;
+  bool _preserveOriginalLayout = true;
+  String _outputFormat = 'Searchable PDF'; // TXT, DOCX, XLSX, Searchable PDF
+  String _pageRangeMode = 'All Pages'; // All Pages, Selected Pages, Custom Page Range
   final TextEditingController _customRangeCtrl =
       TextEditingController(text: '1-3');
+  int _resultTabIndex = 0; // 0 = Preview, 1 = Extracted Text, 2 = Tables
 
   // Result state
   OcrProcessingResult? _ocrResult;
@@ -152,6 +161,12 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
         return OcrLanguage.french;
       case 'German':
         return OcrLanguage.german;
+      case 'Chinese':
+        return OcrLanguage.chinese;
+      case 'Japanese':
+        return OcrLanguage.japanese;
+      case 'Korean':
+        return OcrLanguage.korean;
       default:
         return OcrLanguage.english;
     }
@@ -161,7 +176,7 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
     if (_isProcessing) return;
 
     List<int>? selectedPages;
-    if (_pageRangeMode == 'Custom Page Range') {
+    if (_pageRangeMode == 'Custom Page Range' || _pageRangeMode == 'Selected Pages') {
       final maxP = _totalPages > 0 ? _totalPages : 9999;
       selectedPages = _parsePageRange(_customRangeCtrl.text, maxP);
       if (selectedPages == null) {
@@ -190,30 +205,54 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
       // 1. Analyze document for scanned vs digital pages
       final analysis = await IntelligentOcrEngine.analyzeDocument(file);
 
-      // 2. Check language support honestly
-      final hasScanned = analysis.scannedPages.isNotEmpty;
-      String? langWarning;
-      if (hasScanned && _scannedUnsupportedLanguages.contains(_selectedLanguage)) {
-        langWarning =
-            '$_selectedLanguage script is not supported by the on-device scanned OCR engine (ML Kit supports Latin, Devanagari, Chinese, Japanese, Korean). Digital text in $_selectedLanguage will still be extracted, while scanned pages may not be recognized accurately.';
-      }
-
-      OcrLanguage lang = OcrLanguage.english;
+      // 2. Resolve selected languages
+      List<OcrLanguage> targetLanguages;
       if (_selectedLanguage == 'Auto Detect') {
         final detected = await IntelligentOcrEngine.autoDetectLanguage(file);
-        lang = detected.detectedLanguages.isNotEmpty
-            ? detected.detectedLanguages.first
-            : OcrLanguage.english;
+        targetLanguages = detected.detectedLanguages.isNotEmpty
+            ? detected.detectedLanguages
+            : [OcrLanguage.english];
       } else {
-        lang = _mapLanguage(_selectedLanguage);
+        final labels = _selectedLanguages.isNotEmpty
+            ? _selectedLanguages.toList()
+            : [_selectedLanguage];
+        targetLanguages = labels.map(_mapLanguage).toList();
       }
 
-      // 3. Run OCR
+      final hasScanned = analysis.scannedPages.isNotEmpty;
+      final unsupportedLabels = targetLanguages
+          .where((l) => !l.hasOnDeviceModel)
+          .map((l) => l.name)
+          .toList();
+      String? langWarning;
+      if (hasScanned && unsupportedLabels.isNotEmpty) {
+        langWarning =
+            '${unsupportedLabels.join(', ')} scanned OCR uses VertexAI Cloud Tesseract when signed in. If offline, only digital text in ${unsupportedLabels.join(', ')} is extracted.';
+      }
+
+      // 3. Run OCR with full user options
+      final useAdvanced = _tableExtraction ||
+          _autoImageEnhancement ||
+          _autoRotateDeskew ||
+          _handwritingRecognition;
+      final ocrOptions = OcrAdvancedOptions(
+        autoRotate: _autoRotateDeskew,
+        imageEnhancement: _autoImageEnhancement,
+        noiseRemoval: _autoImageEnhancement,
+        contrastImprovement: _autoImageEnhancement,
+        deskew: _autoRotateDeskew,
+        preserveLayout: _preserveOriginalLayout,
+        tableDetection: _tableExtraction,
+        readingOrderDetection: _preserveOriginalLayout,
+        pageRange: selectedPages != null ? _customRangeCtrl.text.trim() : null,
+        dpi: useAdvanced ? 220 : 150,
+      );
+
       final result = await IntelligentOcrEngine.processOcr(
         pdfFile: file,
-        mode: OcrMode.standard,
-        languages: [lang],
-        options: OcrAdvancedOptions.standardDefault,
+        mode: useAdvanced ? OcrMode.advanced : OcrMode.standard,
+        languages: targetLanguages,
+        options: ocrOptions,
         onProgress: (stage, progress, current, total) {
           if (!mounted) return;
           setState(() {
@@ -260,18 +299,37 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
         _stageText = 'Completed';
       });
 
+      String selectedPath = result.document.storagePath ?? result.searchablePdfPath;
+      String selectedName = '${widget.fileName}_searchable.pdf';
+      String selectedMime = 'application/pdf';
+      if (_outputFormat == 'TXT' && result.txtFilePath != null) {
+        selectedPath = result.txtFilePath!;
+        selectedName = '${widget.fileName}_ocr.txt';
+        selectedMime = 'text/plain';
+      } else if (_outputFormat == 'DOCX' && result.docxFilePath != null) {
+        selectedPath = result.docxFilePath!;
+        selectedName = '${widget.fileName}_ocr.docx';
+        selectedMime =
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      } else if (_outputFormat == 'XLSX' && result.xlsxFilePath != null) {
+        selectedPath = result.xlsxFilePath!;
+        selectedName = '${widget.fileName}_tables.xlsx';
+        selectedMime =
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      }
+
       context.read<AiAssistantProvider>().recordWorkspaceToolResult(
             messageId: widget.messageId,
             toolId: 'pdf_ocr',
             toolName: 'OCR PDF',
             success: true,
-            outputFilePath: result.txtFilePath ?? result.document.storagePath,
-            outputFileName: '${widget.fileName}_ocr.txt',
-            outputFileSize: result.txtFilePath != null
-                ? File(result.txtFilePath!).lengthSync()
+            outputFilePath: selectedPath,
+            outputFileName: selectedName,
+            outputFileSize: File(selectedPath).existsSync()
+                ? File(selectedPath).lengthSync()
                 : result.document.fileSizeBytes,
             originalFileSize: _fileSizeBytes,
-            outputMimeType: 'text/plain',
+            outputMimeType: selectedMime,
             textContent: finalText,
             completionMessage:
                 'OCR completed: ${result.totalWords} words extracted across ${result.pages.length} page(s)${imgCount > 0 ? " + $imgCount image(s)" : ""}.',
@@ -440,6 +498,20 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
                     );
                   },
                 ),
+              if (res.xlsxFilePath != null &&
+                  File(res.xlsxFilePath!).existsSync())
+                ListTile(
+                  leading: const Icon(Icons.table_chart_outlined),
+                  title: const Text('Download XLSX (Tables)'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    VertexPdfOutputActions.downloadFile(
+                      context,
+                      filePath: res.xlsxFilePath!,
+                      preferredFileName: '${widget.fileName}_tables.xlsx',
+                    );
+                  },
+                ),
               if (res.document.storagePath != null &&
                   File(res.document.storagePath!).existsSync())
                 ListTile(
@@ -548,7 +620,12 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
                           items: _languageOptions,
                           onChanged: (val) {
                             if (val != null) {
-                              setState(() => _selectedLanguage = val);
+                              setState(() {
+                                _selectedLanguage = val;
+                                if (val != 'Auto Detect') {
+                                  _selectedLanguages.add(val);
+                                }
+                              });
                             }
                           },
                         ),
@@ -559,7 +636,11 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
                           label: 'Page Range',
                           icon: Icons.find_in_page_outlined,
                           value: _pageRangeMode,
-                          items: const ['All Pages', 'Custom Page Range'],
+                          items: const [
+                            'All Pages',
+                            'Selected Pages',
+                            'Custom Page Range',
+                          ],
                           onChanged: (val) {
                             if (val != null) {
                               setState(() => _pageRangeMode = val);
@@ -569,7 +650,34 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
                       ),
                     ],
                   ),
-                  if (_pageRangeMode == 'Custom Page Range') ...[
+                  if (_selectedLanguage != 'Auto Detect') ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: _languageOptions
+                          .where((l) => l != 'Auto Detect')
+                          .map((langName) {
+                        final selected = _selectedLanguages.contains(langName);
+                        return FilterChip(
+                          label: Text(langName, style: const TextStyle(fontSize: 11)),
+                          selected: selected,
+                          selectedColor: VertexToolColors.purple.withValues(alpha: 0.18),
+                          onSelected: (v) {
+                            setState(() {
+                              if (v) {
+                                _selectedLanguages.add(langName);
+                              } else if (_selectedLanguages.length > 1) {
+                                _selectedLanguages.remove(langName);
+                              }
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                  if (_pageRangeMode == 'Custom Page Range' ||
+                      _pageRangeMode == 'Selected Pages') ...[
                     const SizedBox(height: 10),
                     TextField(
                       controller: _customRangeCtrl,
@@ -592,6 +700,86 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
                     ),
                   ],
                   const SizedBox(height: 16),
+                  // OCR Processing Options & Output Format
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: VertexToolColors.cardSurface(context),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: VertexToolColors.border(context)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Recognition & Output Settings',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: VertexToolColors.primaryText(context),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: _handwritingRecognition,
+                          onChanged: (v) => setState(() => _handwritingRecognition = v ?? false),
+                          title: const Text('Handwriting Recognition (supported scripts)', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: _tableExtraction,
+                          onChanged: (v) => setState(() => _tableExtraction = v ?? true),
+                          title: const Text('Table Extraction (Excel/XLSX)', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: _autoImageEnhancement,
+                          onChanged: (v) => setState(() => _autoImageEnhancement = v ?? true),
+                          title: const Text('Auto Image Enhancement', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: _autoRotateDeskew,
+                          onChanged: (v) => setState(() => _autoRotateDeskew = v ?? true),
+                          title: const Text('Auto Rotate & Deskew', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        CheckboxListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          value: _preserveOriginalLayout,
+                          onChanged: (v) => setState(() => _preserveOriginalLayout = v ?? true),
+                          title: const Text('Preserve Original Layout', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Output Format',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: VertexToolColors.secondaryText(context),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          children: ['TXT', 'DOCX', 'XLSX', 'Searchable PDF'].map((fmt) {
+                            final selected = _outputFormat == fmt;
+                            return ChoiceChip(
+                              label: Text(fmt, style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                              selected: selected,
+                              onSelected: (_) => setState(() => _outputFormat = fmt),
+                            );
+                          }).toList(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   _buildFeaturesCard(context),
                   if (_isProcessing) ...[
                     const SizedBox(height: 14),
@@ -671,13 +859,94 @@ class _VertexOcrPdfScreenState extends State<VertexOcrPdfScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'OCR Complete • ${_ocrResult!.totalWords} words • ${_ocrResult!.pages.length} page(s)${_extractedImagesCount > 0 ? " • $_extractedImagesCount image(s)" : ""}',
+                            'OCR Complete • ${_ocrResult!.pages.length} page(s) • ${_ocrResult!.totalWords} words'
+                            '${_ocrResult!.averageConfidence != null ? " • Confidence ${_ocrResult!.averageConfidence!.toStringAsFixed(1)}%" : ""}'
+                            '${_extractedImagesCount > 0 ? " • $_extractedImagesCount image(s)" : ""}',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
                               color: VertexToolColors.primaryText(context),
                             ),
                           ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Detected: ${_ocrResult!.detectedLanguages.map((l) => l.name).join(" + ")} • Format: $_outputFormat',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: VertexToolColors.secondaryText(context),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            children: [
+                              ChoiceChip(
+                                label: const Text('Preview', style: TextStyle(fontSize: 11)),
+                                selected: _resultTabIndex == 0,
+                                onSelected: (_) => setState(() => _resultTabIndex = 0),
+                              ),
+                              ChoiceChip(
+                                label: const Text('Extracted Text', style: TextStyle(fontSize: 11)),
+                                selected: _resultTabIndex == 1,
+                                onSelected: (_) => setState(() => _resultTabIndex = 1),
+                              ),
+                              ChoiceChip(
+                                label: Text('Tables (${_ocrResult!.extractedTables.length})', style: const TextStyle(fontSize: 11)),
+                                selected: _resultTabIndex == 2,
+                                onSelected: (_) => setState(() => _resultTabIndex = 2),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          if (_resultTabIndex == 0)
+                            ContinuousPdfPreviewWidget(
+                              filePath: _ocrResult!.searchablePdfPath,
+                              fileName: _ocrResult!.document.fileName,
+                              fileSizeBytes: _ocrResult!.document.fileSizeBytes,
+                              height: 220,
+                            )
+                          else if (_resultTabIndex == 1)
+                            Container(
+                              constraints: const BoxConstraints(maxHeight: 160),
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: VertexToolColors.cardSurface(context),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: SingleChildScrollView(
+                                child: SelectableText(
+                                  _extractedText.isEmpty ? 'No text extracted.' : _extractedText,
+                                  style: const TextStyle(fontSize: 11.5, height: 1.4),
+                                ),
+                              ),
+                            )
+                          else
+                            Container(
+                              constraints: const BoxConstraints(maxHeight: 160),
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: VertexToolColors.cardSurface(context),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: _ocrResult!.extractedTables.isEmpty
+                                  ? const Text('No structured tables detected.', style: TextStyle(fontSize: 11.5))
+                                  : SingleChildScrollView(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: _ocrResult!.extractedTables.map((tbl) {
+                                          return Padding(
+                                            padding: const EdgeInsets.only(bottom: 6),
+                                            child: Text(
+                                              'Page ${tbl.pageNumber}: ${tbl.rows.length} row(s)\n${tbl.rows.take(5).map((r) => r.join(" | ")).join("\n")}',
+                                              style: const TextStyle(fontSize: 11),
+                                            ),
+                                          );
+                                        }).toList(),
+                                      ),
+                                    ),
+                            ),
                           const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
