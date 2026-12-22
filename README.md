@@ -186,3 +186,5 @@ flutter build apk --debug
 
 Proprietary — All Rights Reserved.  
 Copyright © 2026 JM Vertex Docs.
+#   v e r t e x _ f u l l  
+ 
