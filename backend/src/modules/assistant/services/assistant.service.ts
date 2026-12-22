@@ -244,7 +244,7 @@ Rules:
       systemPrompt,
       messages,
       temperature: 0.3,
-      maxTokens: isMatchedFeature ? 220 : 450,
+      maxTokens: isMatchedFeature ? 512 : 1024,
       timeoutMs,
     });
 
@@ -429,5 +429,33 @@ Rules:
    */
   public static async getUsage(userId: string) {
     return await AssistantUsageService.getUsageStatus(userId);
+  }
+
+  public static async releaseUsage(
+    userId: string,
+    options: { messages?: number; voiceSeconds?: number }
+  ) {
+    return await AssistantUsageService.releaseConsumedUsage(userId, options);
+  }
+
+  /**
+   * Reports VertexAI service readiness based on active AIProviderManager configuration.
+   */
+  public static async getStatus() {
+    const providerStatus = await AiProviderManager.getProviderStatus();
+    const provider = providerStatus.activeProvider;
+    const configured = providerStatus.configured;
+    const online =
+      configured &&
+      (provider === "gemini" || provider === "openai" || (await this.checkAiAvailability()));
+
+    return {
+      online,
+      configured,
+      provider,
+      model: providerStatus.model,
+      brandName: "VertexAI",
+      statusLabel: online ? "VertexAI Online" : "VertexAI Offline",
+    };
   }
 }

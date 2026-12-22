@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { prisma } from "../lib/prisma";
 import { AppError } from "../errors/app-error";
 import { SUBSCRIPTION_PLANS, SubscriptionPlanConfig } from "../config/subscription-plans";
+import { evaluateCloudAccess } from "../middlewares/subscription.middleware";
 
 export interface CheckoutResult {
   orderId: string;
@@ -90,10 +91,12 @@ export class SubscriptionService {
       }
     }
 
-    const hasCloudAccess =
-      status !== "FREE" &&
-      !isExpired &&
-      (status === "ACTIVE" || (status === "CANCELLED" && effectiveExpiresAt !== null && effectiveExpiresAt >= now));
+    const access = evaluateCloudAccess({
+      storagePlan: user.storagePlan,
+      subscriptionStatus: status,
+      subscriptionExpiresAt: effectiveExpiresAt,
+    }, now);
+    const hasCloudAccess = access.hasCloudAccess;
 
     const quota = Number(user.storageQuotaBytes);
     const used = Number(user.storageUsedBytes);
@@ -231,35 +234,55 @@ export class SubscriptionService {
     }
 
     const razorpaySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
+    const isProduction = process.env.NODE_ENV === "production";
+    const allowTestBypass =
+      !isProduction &&
+      process.env.NODE_ENV === "test" &&
+      process.env.ALLOW_TEST_PAYMENT_BYPASS === "true";
 
-    // Verification check:
-    if (razorpaySecret && !sandboxVerification) {
+    // Fail closed in production if credentials are not configured
+    if (isProduction && !razorpaySecret) {
+      throw new AppError(
+        500,
+        "PaymentConfigurationError",
+        "Payment gateway secret is not configured on the server"
+      );
+    }
+
+    // Verification check: never allow sandboxVerification to bypass signature checks outside explicit test mode
+    if (razorpaySecret && !(sandboxVerification === true && allowTestBypass)) {
+      if (!signature || typeof signature !== "string" || !signature.trim()) {
+        await prisma.subscriptionTransaction.updateMany({
+          where: { orderId, status: { not: "SUCCESS" } },
+          data: { status: "FAILED" },
+        });
+        throw new AppError(400, "BadRequest", "Payment signature is required for verification");
+      }
+
       const generatedSignature = crypto
         .createHmac("sha256", razorpaySecret)
         .update(`${orderId}|${paymentId}`)
         .digest("hex");
 
-      if (generatedSignature !== signature) {
-        await prisma.subscriptionTransaction.update({
-          where: { orderId },
+      const expectedBuffer = Buffer.from(generatedSignature, "utf8");
+      const actualBuffer = Buffer.from(signature.trim(), "utf8");
+      const isSignatureValid =
+        expectedBuffer.length === actualBuffer.length &&
+        crypto.timingSafeEqual(expectedBuffer, actualBuffer);
+
+      if (!isSignatureValid) {
+        await prisma.subscriptionTransaction.updateMany({
+          where: { orderId, status: { not: "SUCCESS" } },
           data: { status: "FAILED" },
         });
         throw new AppError(400, "BadRequest", "Invalid payment signature verification failed");
       }
-    } else {
-      // In development or test sandbox mode
-      const isTestEnv =
-        process.env.NODE_ENV === "test" ||
-        process.env.NODE_ENV === "development" ||
-        sandboxVerification === true;
-
-      if (!isTestEnv && !razorpaySecret) {
-        throw new AppError(
-          500,
-          "PaymentConfigurationError",
-          "Payment gateway secret is not configured on the server"
-        );
-      }
+    } else if (!allowTestBypass) {
+      throw new AppError(
+        500,
+        "PaymentConfigurationError",
+        "Payment gateway secret is not configured on the server"
+      );
     }
 
     const now = new Date();

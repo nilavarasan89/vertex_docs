@@ -28,6 +28,10 @@ assistantRouter.get("/features", AssistantController.listFeatures);
 
 // 3. Centralized AI Agent Quotas & Usage Status
 assistantRouter.get("/usage", AssistantController.getUsage);
+assistantRouter.post("/usage/release", AssistantController.releaseUsage);
+
+// 3b. VertexAI Provider Connectivity Status
+assistantRouter.get("/status", AssistantController.getStatus);
 
 // 4. Conversation Management & History
 assistantRouter.get("/conversations", AssistantController.listConversations);

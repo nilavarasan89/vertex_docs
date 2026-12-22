@@ -48,7 +48,7 @@ export class AiProviderManager {
 
   private static getGeminiModel(): string {
     const model = env.GEMINI_MODEL?.trim();
-    return model && model.length > 0 ? model : "gemini-2.5-flash";
+    return model && model.length > 0 ? model : "gemini-3.5-flash-lite";
   }
 
   /**
@@ -70,12 +70,12 @@ export class AiProviderManager {
       return "ollama";
     }
 
-    // "auto" or unspecified mode: pick first configured provider
-    if (this.hasOpenAiKey()) {
-      return "openai";
-    }
+    // "auto" or unspecified mode: prioritize Gemini, then OpenAI, then Ollama
     if (this.hasGeminiKey()) {
       return "gemini";
+    }
+    if (this.hasOpenAiKey()) {
+      return "openai";
     }
     if (this.hasOllamaUrl()) {
       return "ollama";
@@ -86,7 +86,7 @@ export class AiProviderManager {
   /**
    * Strips API keys and sensitive query strings from error messages before logging or returning.
    */
-  private static sanitizeErrorMessage(rawMessage: string): string {
+  public static sanitizeErrorMessage(rawMessage: string): string {
     let cleaned = rawMessage || "Unknown AI provider error";
 
     if (env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim().length > 0) {
@@ -102,6 +102,7 @@ export class AiProviderManager {
     cleaned = cleaned.replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED]");
     cleaned = cleaned.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]");
     cleaned = cleaned.replace(/AIza[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]");
+    cleaned = cleaned.replace(/AQ\.[0-9A-Za-z._-]{15,}/g, "[REDACTED_KEY]");
     cleaned = cleaned.replace(/sk-[0-9A-Za-z_-]{10,}/g, "[REDACTED_KEY]");
     return cleaned;
   }
@@ -321,7 +322,7 @@ export class AiProviderManager {
     }
 
     const model = this.getGeminiModel();
-    const timeoutMs = options.timeoutMs ?? env.GEMINI_TIMEOUT_MS ?? 30000;
+    const timeoutMs = options.timeoutMs ?? env.GEMINI_TIMEOUT_MS ?? AiProviderManager.TIMEOUT_MS;
     const ai = new GoogleGenAI({ apiKey });
 
     const systemParts: string[] = [];
@@ -384,7 +385,7 @@ export class AiProviderManager {
       };
     } catch (err: any) {
       if (controller.signal.aborted || err?.name === "AbortError") {
-        throw new NonRetryableAiError(
+        throw new AppError(
           504,
           "AiTimeout",
           `Gemini request timed out after ${timeoutMs}ms.`

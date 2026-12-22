@@ -55,13 +55,24 @@ const allowedExtensions = new Set([
   ".ppt",
   ".xlsx",
   ".xls",
+  ".odt",
+  ".ods",
+  ".odp",
+  ".zip",
+  ".csv",
+  ".md",
   ".html",
   ".htm",
   ".txt",
   ".rtf",
+  ".hwp",
+  ".hwpx",
+  ".pages",
+  ".epub",
   ".png",
   ".jpg",
   ".jpeg",
+  ".webp",
 ]);
 
 const documentFileFilter = (
@@ -97,7 +108,7 @@ export const documentUpload = multer({
   fileFilter: documentFileFilter,
   limits: {
     fileSize: env.MAX_FILE_SIZE_BYTES, // 25 MB per file
-    files: 10,
+    files: 50, // Matches scan-to-pdf and jpg-to-pdf route limits
   },
 });
 

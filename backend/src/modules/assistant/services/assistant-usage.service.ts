@@ -325,4 +325,36 @@ export class AssistantUsageService {
 
     return await this.getUsageStatus(userId);
   }
+
+  /**
+   * Releases 1 previously recorded message unit (and optional voice seconds)
+   * when an assistant tool task fails or is cancelled so it does not count
+   * against the user's daily usage limit.
+   */
+  public static async releaseConsumedUsage(
+    userId: string,
+    options: { messages?: number; voiceSeconds?: number } = { messages: 1 }
+  ): Promise<AssistantUsageStatus> {
+    const date = this.getTodayDateString();
+    const messagesToRelease = Math.max(0, options.messages ?? 1);
+    const voiceToRelease = Math.max(0, options.voiceSeconds ?? 0);
+
+    const existing = await prisma.assistantDailyUsage.findUnique({
+      where: { userId_date: { userId, date } },
+    });
+
+    if (existing) {
+      const nextMessages = Math.max(0, existing.messagesCount - messagesToRelease);
+      const nextVoice = Math.max(0, existing.voiceSeconds - voiceToRelease);
+      await prisma.assistantDailyUsage.update({
+        where: { userId_date: { userId, date } },
+        data: {
+          messagesCount: nextMessages,
+          voiceSeconds: nextVoice,
+        },
+      });
+    }
+
+    return await this.getUsageStatus(userId);
+  }
 }

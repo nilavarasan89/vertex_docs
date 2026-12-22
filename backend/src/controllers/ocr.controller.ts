@@ -136,23 +136,47 @@ export class OcrController {
         }
       }
 
+      let pages: number[] | undefined;
+      if (req.body?.pages) {
+        const rawPages = Array.isArray(req.body.pages)
+          ? req.body.pages
+          : String(req.body.pages).split(",");
+        const parsedPages = rawPages
+          .map((p: any) => parseInt(String(p).trim(), 10))
+          .filter((n: number) => Number.isFinite(n) && n > 0);
+        if (parsedPages.length > 0) pages = parsedPages;
+      }
+
       const result = await OcrService.processOcr(buffer, {
         userId: req.user.id,
         originalName,
         mode,
         languages,
+        pages,
         saveToVault: req.body?.saveToVault !== "false" && req.body?.saveToVault !== false,
       });
+
+      const includeFiles = req.body?.includeFiles === "true" || req.body?.includeFiles === true;
 
       res.status(200).json({
         message: `OCR completed successfully (${result.totalWords} words recognized).`,
         data: {
           totalWords: result.totalWords,
           scannedPagesCount: result.scannedPagesCount,
+          averageConfidence: result.averageConfidence,
           detectedLanguages: result.detectedLanguages,
           pages: result.pages,
+          tables: result.tables,
+          warnings: result.warnings,
           fullText: result.fullText,
           savedDocument: result.savedDocument,
+          ...(includeFiles
+            ? {
+                searchablePdfBase64: result.searchablePdfBuffer.toString("base64"),
+                docxBase64: result.docxBuffer.toString("base64"),
+                xlsxBase64: result.xlsxBuffer.toString("base64"),
+              }
+            : {}),
         },
       });
     } catch (err) {

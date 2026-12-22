@@ -2,6 +2,11 @@ import { Request, Response, NextFunction } from "express";
 import { DocumentService } from "../services/document.service";
 import { S3Service } from "../services/s3.service";
 import { AppError } from "../errors/app-error";
+import {
+  authenticateDownloadRequest,
+  DownloadTicketService,
+} from "../services/download-ticket.service";
+import { checkCloudAccessForUser } from "../middlewares/subscription.middleware";
 
 export class DocumentController {
   /**
@@ -114,18 +119,58 @@ export class DocumentController {
   }
 
   /**
-   * GET /api/documents/:id/download
-   * Streams the document file securely with ownership verification from S3 or local storage.
+   * POST /api/documents/:id/download-ticket
+   * Issues a short-lived single-use ticket bound to the authenticated owner and document ID.
    */
-  public static async download(req: Request, res: Response, next: NextFunction): Promise<void> {
+  public static async issueDownloadTicket(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       if (!req.user) {
         throw new AppError(401, "Unauthorized", "User is not authenticated");
       }
 
       const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-      const result = await DocumentService.getDocumentForDownload(id, req.user.id);
+      await DocumentService.getDocumentById(id, req.user.id);
 
+      const issued = await DownloadTicketService.issueTicket({
+        userId: req.user.id,
+        resourceType: "DOCUMENT",
+        resourceId: id,
+      });
+
+      res.status(201).json({
+        ticket: issued.ticket,
+        expiresInSeconds: issued.expiresInSeconds,
+        downloadUrl: `/api/documents/${encodeURIComponent(id)}/download?ticket=${encodeURIComponent(issued.ticket)}`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  /**
+   * GET /api/documents/:id/download
+   * Streams the document file securely with ownership verification from S3 or local storage.
+   * Accepts Authorization Bearer header or single-use ?ticket= (never ?token= JWTs).
+   */
+  public static async download(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const actor = await authenticateDownloadRequest(req, "DOCUMENT", id);
+
+      const accessCheck = await checkCloudAccessForUser(actor.id, "GET");
+      if (!accessCheck.allowed) {
+        res.status(accessCheck.statusCode || 403).json({
+          error: "Forbidden",
+          code: accessCheck.code || "SUBSCRIPTION_REQUIRED",
+          message: accessCheck.message,
+        });
+        return;
+      }
+
+      const result = await DocumentService.getDocumentForDownload(id, actor.id);
+
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Content-Type", result.document.mimeType || "application/pdf");
       res.setHeader(
         "Content-Disposition",

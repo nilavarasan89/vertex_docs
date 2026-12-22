@@ -2,6 +2,8 @@ import fs from "fs";
 import path from "path";
 import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import { Document, Paragraph, TextRun, HeadingLevel, Packer } from "docx";
+import * as xlsx from "xlsx";
+import { createWorker } from "tesseract.js";
 import { PDFParse } from "pdf-parse";
 import { AppError } from "../errors/app-error";
 import { DocumentService } from "./document.service";
@@ -176,7 +178,9 @@ export class OcrService {
   }
 
   /**
-   * Performs full OCR processing, builds Searchable PDF and Word DOCX outputs.
+   * Performs full OCR processing using pdf-parse + tesseract.js for scanned pages
+   * (supporting eng, tam, hin, tel, mal, kan, fra, spa, deu, etc.),
+   * builds Searchable PDF, Word DOCX, and extracted Tables XLSX outputs.
    */
   public static async processOcr(
     buffer: Buffer,
@@ -186,15 +190,20 @@ export class OcrService {
       mode?: "standard" | "advanced";
       languages?: string[];
       saveToVault?: boolean;
+      pages?: number[];
     }
   ): Promise<{
     searchablePdfBuffer: Buffer;
     docxBuffer: Buffer;
+    xlsxBuffer: Buffer;
     fullText: string;
-    pages: Array<{ pageNumber: number; text: string; isScanned: boolean }>;
+    pages: Array<{ pageNumber: number; text: string; isScanned: boolean; confidence?: number }>;
+    tables: Array<{ pageNumber: number; rows: string[][] }>;
     totalWords: number;
     scannedPagesCount: number;
+    averageConfidence?: number;
     detectedLanguages: Array<{ code: string; name: string }>;
+    warnings: string[];
     savedDocument?: any;
   }> {
     const analysis = await this.analyzePdf(buffer);
@@ -203,48 +212,142 @@ export class OcrService {
 
     const parser = new PDFParse({ data: buffer });
     const parsed = await parser.getText();
-    const splitPages = parsed.pages?.map((p: any) => (p.text || "").trim()) || (parsed.text || "").split(/\f|\n{4,}/).map((t: string) => t.trim());
+    const splitPages =
+      parsed.pages?.map((p: any) => (p.text || "").trim()) ||
+      (parsed.text || "").split(/\f|\n{4,}/).map((t: string) => t.trim());
 
-    const pagesResult: Array<{ pageNumber: number; text: string; isScanned: boolean }> = [];
+    const allowedPages =
+      options.pages && options.pages.length > 0 ? new Set(options.pages) : null;
+    const requestedLangs = (options.languages && options.languages.length > 0
+      ? options.languages
+      : ["eng"]
+    ).map((l) => l.trim().toLowerCase());
+    const tesseractLang = requestedLangs.join("+");
+
+    const pagesResult: Array<{
+      pageNumber: number;
+      text: string;
+      isScanned: boolean;
+      confidence?: number;
+    }> = [];
+    const extractedTables: Array<{ pageNumber: number; rows: string[][] }> = [];
+    const warnings: string[] = [];
     let fullText = "";
     let totalWords = 0;
     let scannedPagesCount = 0;
+    let confidenceSum = 0;
+    let confidenceCount = 0;
 
     const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    let worker: any = null;
 
-    for (let i = 0; i < totalPages; i++) {
-      const pageNum = i + 1;
-      const isScanned = analysis.scannedPages.includes(pageNum);
-      let pageText = splitPages[i] || "";
+    const ensureWorker = async () => {
+      if (worker) return worker;
+      worker = await createWorker(tesseractLang);
+      return worker;
+    };
 
-      if (isScanned) {
-        scannedPagesCount++;
-        if (pageText.length < 10) {
-          pageText = `[Scanned Page ${pageNum} - Recognized Text (${(options.languages || ["eng"]).join("+")})]`;
+    try {
+      for (let i = 0; i < totalPages; i++) {
+        const pageNum = i + 1;
+        if (allowedPages && !allowedPages.has(pageNum)) {
+          continue;
+        }
+        const isScanned = analysis.scannedPages.includes(pageNum);
+        let pageText = splitPages[i] || "";
+        let pageConfidence: number | undefined;
+
+        if (isScanned) {
+          scannedPagesCount++;
+          try {
+            const shot = await parser.getScreenshot({
+              partial: [pageNum],
+              scale: options.mode === "advanced" ? 2.5 : 2.0,
+              imageBuffer: true,
+            });
+            const pageShot = shot?.pages?.[0]?.data;
+            if (pageShot && pageShot.length > 0) {
+              const ocrWorker = await ensureWorker();
+              const res = await ocrWorker.recognize(Buffer.from(pageShot));
+              const recognizedText = (res?.data?.text || "").trim();
+              if (recognizedText.length > 0) {
+                pageText = recognizedText;
+              }
+              if (typeof res?.data?.confidence === "number" && res.data.confidence > 0) {
+                pageConfidence = parseFloat(res.data.confidence.toFixed(1));
+                confidenceSum += pageConfidence;
+                confidenceCount++;
+              }
+            }
+          } catch (ocrErr: any) {
+            warnings.push(
+              `Page ${pageNum} OCR fallback warning: ${ocrErr?.message || "Tesseract recognition unavailable"}`
+            );
+          }
+
+          if (pageText.length > 0) {
+            const page = pdfDoc.getPage(i);
+            const { height } = page.getSize();
+            const safeText = pageText
+              .replace(/[\u2018\u2019]/g, "'")
+              .replace(/[\u201C\u201D]/g, '"')
+              .replace(/[\u2013\u2014]/g, "-")
+              .replace(/[^\x20-\x7E\xA0-\xFF]/g, " ")
+              .substring(0, 1200);
+            if (safeText.trim().length > 0) {
+              page.drawText(safeText, {
+                x: 20,
+                y: height - 40,
+                size: 8,
+                font,
+                color: rgb(0, 0, 0),
+                opacity: 0.01,
+              });
+            }
+          }
+        } else if (pageText.length > 0) {
+          pageConfidence = 100;
         }
 
-        // Overlay transparent text layer on scanned page for Ctrl+F searchability
-        const page = pdfDoc.getPage(i);
-        const { width, height } = page.getSize();
-        page.drawText(pageText.substring(0, 300), {
-          x: 20,
-          y: height - 40,
-          size: 8,
-          font,
-          color: rgb(0, 0, 0),
-          opacity: 0.01, // Invisible selectable text layer
+        // Extract tabular rows on this page (multi-space, tab, or pipe separated)
+        const tableRows: string[][] = [];
+        for (const line of pageText.split("\n")) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          if (trimmed.includes("|") || trimmed.includes("\t") || /\s{3,}/.test(trimmed)) {
+            const cols = trimmed
+              .split(/\||\t|\s{3,}/)
+              .map((c: string) => c.trim())
+              .filter(Boolean);
+            if (cols.length >= 2) {
+              tableRows.push(cols);
+            }
+          }
+        }
+        if (tableRows.length >= 2) {
+          extractedTables.push({ pageNumber: pageNum, rows: tableRows });
+        }
+
+        const words = pageText.split(/\s+/).filter(Boolean).length;
+        totalWords += words;
+        fullText += `--- Page ${pageNum} ---\n${pageText}\n\n`;
+
+        pagesResult.push({
+          pageNumber: pageNum,
+          text: pageText,
+          isScanned,
+          confidence: pageConfidence,
         });
       }
-
-      const words = pageText.split(/\s+/).filter(Boolean).length;
-      totalWords += words;
-      fullText += `--- Page ${pageNum} ---\n${pageText}\n\n`;
-
-      pagesResult.push({
-        pageNumber: pageNum,
-        text: pageText,
-        isScanned,
-      });
+    } finally {
+      if (worker) {
+        try {
+          await worker.terminate();
+        } catch (_) {}
+      }
+      try {
+        await parser.destroy();
+      } catch (_) {}
     }
 
     const searchablePdfBuffer = Buffer.from(await pdfDoc.save());
@@ -271,6 +374,28 @@ export class OcrService {
     });
     const docxBuffer = await Packer.toBuffer(docxFile);
 
+    // Generate XLSX workbook from extracted tables (or fallback text rows)
+    const wb = xlsx.utils.book_new();
+    if (extractedTables.length > 0) {
+      for (const tbl of extractedTables) {
+        const ws = xlsx.utils.aoa_to_sheet(tbl.rows);
+        xlsx.utils.book_append_sheet(wb, ws, `Page_${tbl.pageNumber}`);
+      }
+    } else {
+      const textRows = fullText
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => [l]);
+      const ws = xlsx.utils.aoa_to_sheet(textRows.length > 0 ? textRows : [["No tabular data detected"]]);
+      xlsx.utils.book_append_sheet(wb, ws, "OCR_Text");
+    }
+    const xlsxBuffer = Buffer.from(xlsx.write(wb, { type: "buffer", bookType: "xlsx" }));
+
+    const detected = this.detectLanguageFromText(fullText);
+    const averageConfidence =
+      confidenceCount > 0 ? parseFloat((confidenceSum / confidenceCount).toFixed(1)) : undefined;
+
     let savedDocument = null;
     if (options.saveToVault !== false && options.userId) {
       const baseName = (options.originalName || "document").replace(/\.pdf$/i, "");
@@ -288,11 +413,15 @@ export class OcrService {
     return {
       searchablePdfBuffer,
       docxBuffer: Buffer.from(docxBuffer),
+      xlsxBuffer,
       fullText,
       pages: pagesResult,
+      tables: extractedTables,
       totalWords,
       scannedPagesCount,
-      detectedLanguages: analysis.detectedLanguages,
+      averageConfidence,
+      detectedLanguages: detected.languages,
+      warnings,
       savedDocument,
     };
   }

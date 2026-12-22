@@ -3,6 +3,7 @@ import { prisma } from "../../lib/prisma";
 import { AppError } from "../../errors/app-error";
 import { SUBSCRIPTION_PLANS } from "../../config/subscription-plans";
 import { razorpayConfig, getRazorpayInstance } from "../../config/razorpay";
+import { evaluateCloudAccess } from "../../middlewares/subscription.middleware";
 
 export interface CreateOrderResult {
   orderId: string;
@@ -168,9 +169,18 @@ export class PaymentService {
       orderId: string;
       paymentId: string;
       signature: string;
+      sandboxVerification?: boolean;
     }
   ): Promise<PaymentVerificationResult> {
-    const { orderId, paymentId, signature } = params;
+    const { orderId, paymentId, signature, sandboxVerification } = params;
+
+    if (process.env.NODE_ENV === "production" && sandboxVerification === true) {
+      throw new AppError(
+        403,
+        "Forbidden",
+        "Sandbox payment verification bypass is disabled in production"
+      );
+    }
 
     // 1. Fetch payment record
     const payment = await prisma.payment.findUnique({
@@ -211,7 +221,7 @@ export class PaymentService {
               plan: user.storagePlan,
               expiresAt: user.subscriptionEndDate ? user.subscriptionEndDate.toISOString() : null,
               storageQuotaBytes: Number(user.storageQuotaBytes),
-              hasCloudAccess: user.subscriptionStatus === "ACTIVE",
+              hasCloudAccess: evaluateCloudAccess(user).hasCloudAccess,
             }
           : undefined,
       };
@@ -238,8 +248,8 @@ export class PaymentService {
     // Require signature verification whenever secret is configured
     if (razorpaySecret) {
       if (!signature || typeof signature !== "string" || !signature.trim()) {
-        await prisma.payment.update({
-          where: { orderId },
+        await prisma.payment.updateMany({
+          where: { orderId, status: { not: "CAPTURED" } },
           data: {
             status: "FAILED",
             paymentId,
@@ -263,8 +273,8 @@ export class PaymentService {
       }
 
       if (!isSignatureValid) {
-        await prisma.payment.update({
-          where: { orderId },
+        await prisma.payment.updateMany({
+          where: { orderId, status: { not: "CAPTURED" } },
           data: {
             status: "FAILED",
             paymentId,
@@ -308,7 +318,16 @@ export class PaymentService {
             try {
               await razorpay.payments.capture(paymentId, payment.amount, payment.currency);
             } catch (captureErr: any) {
-              console.warn("Manual capture attempt notice:", captureErr?.message);
+              const refreshedPayment: any = await razorpay.payments.fetch(paymentId).catch(() => null);
+              if (refreshedPayment?.status !== "captured") {
+                throw new AppError(
+                  502,
+                  "PaymentGatewayError",
+                  captureErr?.error?.description ||
+                    captureErr?.message ||
+                    "Failed to capture authorized payment with Razorpay"
+                );
+              }
             }
           }
         } catch (fetchErr: any) {
@@ -525,6 +544,23 @@ export class PaymentService {
             return { status: "ok", event: eventName, duplicate: true };
           }
 
+          if (!existingPayment.userId) {
+            throw new AppError(400, "BadRequest", "Payment record is missing user ownership");
+          }
+
+          if (
+            typeof paymentEntity?.amount === "number" &&
+            paymentEntity.amount !== existingPayment.amount
+          ) {
+            throw new AppError(400, "BadRequest", "Webhook payment amount mismatch with stored order");
+          }
+          if (
+            typeof paymentEntity?.currency === "string" &&
+            paymentEntity.currency.toUpperCase() !== existingPayment.currency.toUpperCase()
+          ) {
+            throw new AppError(400, "BadRequest", "Webhook payment currency mismatch with stored order");
+          }
+
           const plan = existingPayment.planId ? SUBSCRIPTION_PLANS[existingPayment.planId] : null;
           const now = new Date();
           const expiryDate = plan
@@ -542,7 +578,7 @@ export class PaymentService {
               },
             }),
             prisma.user.update({
-              where: { id: existingPayment.userId || "" },
+              where: { id: existingPayment.userId },
               data: {
                 storagePlan: plan?.id || existingPayment.planId || "PRO_MONTHLY",
                 subscriptionStatus: "ACTIVE",
@@ -555,6 +591,15 @@ export class PaymentService {
               },
             }),
           ]);
+
+          await prisma.subscriptionTransaction.updateMany({
+            where: { orderId },
+            data: {
+              status: "SUCCESS",
+              paymentId: paymentId || existingPayment.paymentId,
+              updatedAt: now,
+            },
+          }).catch(() => {});
         }
       }
     } else if (eventName === "payment.failed") {
@@ -573,6 +618,74 @@ export class PaymentService {
             updatedAt: new Date(),
           },
         });
+        await prisma.subscriptionTransaction.updateMany({
+          where: { orderId, status: "PENDING" },
+          data: {
+            status: "FAILED",
+            paymentId,
+            updatedAt: new Date(),
+          },
+        }).catch(() => {});
+      }
+    } else if (eventName === "payment.refunded" || eventName === "refund.processed") {
+      const paymentEntity = eventPayload?.payment?.entity;
+      const refundEntity = eventPayload?.refund?.entity;
+      const paymentId = paymentEntity?.id || refundEntity?.payment_id;
+      const orderId = paymentEntity?.order_id;
+
+      const existingPayment = orderId
+        ? await prisma.payment.findUnique({ where: { orderId } })
+        : paymentId
+          ? await prisma.payment.findFirst({ where: { paymentId } })
+          : null;
+
+      if (existingPayment) {
+        if (existingPayment.status === "REFUNDED") {
+          return { status: "ok", event: eventName, duplicate: true };
+        }
+
+        const now = new Date();
+        await prisma.payment.update({
+          where: { id: existingPayment.id },
+          data: {
+            status: "REFUNDED",
+            paymentId: paymentId || existingPayment.paymentId,
+            errorMessage: "Payment refunded via Razorpay webhook",
+            updatedAt: now,
+          },
+        });
+
+        await prisma.subscriptionTransaction.updateMany({
+          where: { orderId: existingPayment.orderId },
+          data: {
+            status: "REFUNDED",
+            paymentId: paymentId || existingPayment.paymentId,
+            updatedAt: now,
+          },
+        }).catch(() => {});
+
+        if (existingPayment.userId) {
+          const owner = await prisma.user.findUnique({
+            where: { id: existingPayment.userId },
+            select: { id: true, paymentReference: true },
+          });
+          if (
+            owner &&
+            (!owner.paymentReference ||
+              owner.paymentReference === (paymentId || existingPayment.paymentId))
+          ) {
+            await prisma.user.update({
+              where: { id: owner.id },
+              data: {
+                storagePlan: "FREE",
+                subscriptionStatus: "FREE",
+                storageQuotaBytes: BigInt(104857600),
+                subscriptionEndDate: now,
+                subscriptionExpiresAt: now,
+              },
+            });
+          }
+        }
       }
     }
 

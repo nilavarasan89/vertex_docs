@@ -69,8 +69,11 @@ export function runDatabaseMigrations(options: RunMigrationsOptions = {}): strin
     const prismaCliPath = resolveCli();
     const migrationEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      // Ensure Prisma directUrl has a fallback if DIRECT_URL is not separately set.
-      DIRECT_URL: process.env.DIRECT_URL || process.env.DATABASE_URL,
+      // Ensure Prisma directUrl has a fallback only when DIRECT_URL is not separately set.
+      DIRECT_URL:
+        process.env.DIRECT_URL && process.env.DIRECT_URL.trim().length > 0
+          ? process.env.DIRECT_URL
+          : process.env.DATABASE_URL,
     };
     const output = execFn(process.execPath, [prismaCliPath, "migrate", "deploy"], {
       cwd,
@@ -135,17 +138,21 @@ export function startServer(options: StartServerOptions): {
 
     await new Promise<void>((resolve) => {
       server.close(async () => {
-        clearTimeout(forceTimer);
         logger.info("[Vertex Docs Backend] HTTP server closed.");
         try {
           await options.prismaClient.$disconnect();
           logger.info("[Vertex Docs Backend] Database connection pool closed.");
         } catch (e) {
           logger.error(`[Vertex Docs Backend] Error disconnecting Prisma: ${e}`);
+        } finally {
+          clearTimeout(forceTimer);
         }
         exit(0);
         resolve();
       });
+      if (typeof (server as any).closeIdleConnections === "function") {
+        (server as any).closeIdleConnections();
+      }
     });
   };
 

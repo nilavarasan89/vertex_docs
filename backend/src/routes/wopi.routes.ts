@@ -6,6 +6,10 @@ import { env } from "../config/environment";
 import { AppError } from "../errors/app-error";
 import { DocumentService } from "../services/document.service";
 import { WopiService } from "../services/wopi.service";
+import {
+  authenticateDownloadRequest,
+  DownloadTicketService,
+} from "../services/download-ticket.service";
 
 export const officeRouter = Router();
 export const wopiRouter = Router();
@@ -46,7 +50,54 @@ function buildEditorUrl(params: {
 // ============================================================================
 // Authenticated Office Session Endpoints (/api/office/*)
 // ============================================================================
+// GET /api/office/sessions/:sessionId/download - Supports Bearer header OR single-use ?ticket=
+officeRouter.get(
+  "/sessions/:sessionId/download",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const sessionId = String(req.params.sessionId);
+      const actor = await authenticateDownloadRequest(req, "OFFICE_SESSION", sessionId);
+      const session = WopiService.getOwnedSession(sessionId, actor.id);
+      const buffer = WopiService.readFileBuffer(session);
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${session.baseFileName}"`
+      );
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("X-Vertex-Document-Version", String(session.version));
+      res.setHeader("X-Vertex-Document-Type", session.documentType);
+      res.type(session.mimeType).send(buffer);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 officeRouter.use(authenticateToken);
+
+// POST /api/office/sessions/:sessionId/download-ticket - Issue short-lived single-use download ticket
+officeRouter.post(
+  "/sessions/:sessionId/download-ticket",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const sessionId = String(req.params.sessionId);
+      WopiService.getOwnedSession(sessionId, req.user!.id);
+      const issued = await DownloadTicketService.issueTicket({
+        userId: req.user!.id,
+        resourceType: "OFFICE_SESSION",
+        resourceId: sessionId,
+      });
+      res.status(201).json({
+        ticket: issued.ticket,
+        expiresInSeconds: issued.expiresInSeconds,
+        downloadUrl: `/api/office/sessions/${encodeURIComponent(sessionId)}/download?ticket=${encodeURIComponent(issued.ticket)}`,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 // POST /api/office/sessions - Create temporary WOPI editing session
 // Supports Word (.doc/.docx), Excel (.xls/.xlsx), and PowerPoint (.ppt/.pptx)
@@ -158,30 +209,7 @@ officeRouter.post(
   }
 );
 
-// GET /api/office/sessions/:sessionId/download - Download saved edited document
-officeRouter.get(
-  "/sessions/:sessionId/download",
-  (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const session = WopiService.getOwnedSession(
-        String(req.params.sessionId),
-        req.user!.id
-      );
-      const buffer = WopiService.readFileBuffer(session);
-      res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${session.baseFileName}"`
-      );
-      res.setHeader("Cache-Control", "no-store");
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("X-Vertex-Document-Version", String(session.version));
-      res.setHeader("X-Vertex-Document-Type", session.documentType);
-      res.type(session.mimeType).send(buffer);
-    } catch (err) {
-      next(err);
-    }
-  }
-);
+// GET /api/office/sessions/:sessionId/download registered above authenticateToken for single-use ?ticket= support
 
 // DELETE /api/office/sessions/:sessionId - Clean up & revoke editing session
 officeRouter.delete(

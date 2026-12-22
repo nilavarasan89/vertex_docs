@@ -13,8 +13,6 @@ export async function authenticateToken(
 
   if (authHeader && authHeader.startsWith("Bearer ")) {
     token = authHeader.substring(7).trim();
-  } else if (typeof req.query.token === "string" && req.query.token.trim().length > 0) {
-    token = req.query.token.trim();
   }
 
   if (!token) {

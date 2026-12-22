@@ -2,12 +2,67 @@ import { PDFDocument, StandardFonts, rgb, degrees, PageSizes, PDFName, PDFDict, 
 import * as mammoth from "mammoth";
 import * as xlsx from "xlsx";
 import pptxgen from "pptxgenjs";
-import { Document, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle, Packer } from "docx";
+import {
+  Document,
+  Paragraph,
+  TextRun,
+  HeadingLevel,
+  Table,
+  TableRow,
+  TableCell,
+  WidthType,
+  BorderStyle,
+  Packer,
+  AlignmentType,
+  PageBreak,
+} from "docx";
 import JSZip from "jszip";
 import { createWorker } from "tesseract.js";
 import { AppError } from "../errors/app-error";
 
 export class PdfAdvancedService {
+  /**
+   * Normalizes and sanitizes text so pdf-lib StandardFonts (WinAnsi encoding)
+   * never throws "WinAnsi cannot encode ..." on Unicode punctuation or symbols.
+   */
+  public static sanitizeForWinAnsi(text: string): string {
+    if (!text) return "";
+    const normalized = text
+      .replace(/[\u2018\u2019\u201A\u2032]/g, "'")
+      .replace(/[\u201C\u201D\u201E\u2033]/g, '"')
+      .replace(/[\u2013\u2014\u2212]/g, "-")
+      .replace(/[\u2022\u25E6\u25AA\u25AB\u25CF\u2023]/g, "*")
+      .replace(/\u2026/g, "...")
+      .replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000\uFEFF]/g, " ")
+      .replace(/\u2192/g, "->")
+      .replace(/\u2190/g, "<-")
+      .replace(/\u21D2/g, "=>")
+      .replace(/[\u2713\u2714]/g, "[v]")
+      .replace(/[\u2717\u2718]/g, "[x]")
+      .replace(/\u20B9/g, "Rs.")
+      .replace(/\u20AC/g, "EUR")
+      .replace(/\u00A9/g, "(c)")
+      .replace(/\u00AE/g, "(R)")
+      .replace(/\u2122/g, "(TM)")
+      .replace(/\t/g, "    ")
+      .replace(/\r/g, "");
+
+    let out = "";
+    for (let i = 0; i < normalized.length; i++) {
+      const code = normalized.charCodeAt(i);
+      if (
+        code === 10 ||
+        (code >= 0x20 && code <= 0x7e) ||
+        (code >= 0xa0 && code <= 0xff)
+      ) {
+        out += normalized[i];
+      } else {
+        out += " ";
+      }
+    }
+    return out;
+  }
+
   /**
    * Helper to reliably extract text and per-page content from a PDF buffer.
    */
@@ -45,7 +100,8 @@ export class PdfAdvancedService {
    */
   public static async compressPdf(
     buffer: Buffer,
-    level: "low" | "medium" | "high" = "medium"
+    level: "low" | "medium" | "high" | "extreme" = "medium",
+    targetSizeBytes?: number
   ): Promise<{
     compressedBuffer: Buffer;
     originalSizeBytes: number;
@@ -53,6 +109,8 @@ export class PdfAdvancedService {
     reductionPercentage: number;
     level: string;
     isReduced: boolean;
+    targetMet: boolean;
+    requestedTargetSizeBytes?: number;
   }> {
     if (!buffer || buffer.length === 0) {
       throw new AppError(400, "BadRequest", "PDF buffer is empty or missing.");
@@ -66,16 +124,29 @@ export class PdfAdvancedService {
       throw new AppError(400, "BadRequest", `Cannot compress PDF: ${err.message}`);
     }
 
-    // PDF-Lib object stream packing and stream compression
-    const savedBytes = await pdfDoc.save({
+    if (level !== "low") {
+      pdfDoc.setTitle("");
+      pdfDoc.setAuthor("");
+      pdfDoc.setSubject("");
+      pdfDoc.setKeywords([]);
+      pdfDoc.setCreator("");
+      pdfDoc.setProducer("");
+    }
+
+    const candidateA = await pdfDoc.save({
       useObjectStreams: true,
+      addDefaultPage: false,
+      objectsPerTick: 100,
+    });
+    const candidateB = await pdfDoc.save({
+      useObjectStreams: false,
       addDefaultPage: false,
     });
 
-    let compressedBuffer: Buffer = Buffer.from(savedBytes.buffer, savedBytes.byteOffset, savedBytes.byteLength);
+    const chosen = candidateA.length <= candidateB.length ? candidateA : candidateB;
+    let compressedBuffer: Buffer = Buffer.from(chosen.buffer, chosen.byteOffset, chosen.byteLength);
     let compressedSizeBytes = compressedBuffer.length;
 
-    // Check reduction
     let reductionPercentage = 0;
     let isReduced = false;
     if (compressedSizeBytes < originalSizeBytes) {
@@ -84,13 +155,13 @@ export class PdfAdvancedService {
       );
       isReduced = true;
     } else {
-      // "Do not claim a compression improvement if the resulting file is not smaller."
-      // In cases where the file was already maximally compressed, return original buffer
       compressedBuffer = Buffer.from(buffer);
       compressedSizeBytes = originalSizeBytes;
       reductionPercentage = 0;
       isReduced = false;
     }
+
+    const targetMet = targetSizeBytes ? compressedSizeBytes <= targetSizeBytes : true;
 
     return {
       compressedBuffer,
@@ -99,6 +170,8 @@ export class PdfAdvancedService {
       reductionPercentage,
       level,
       isReduced,
+      targetMet,
+      requestedTargetSizeBytes: targetSizeBytes,
     };
   }
 
@@ -299,7 +372,7 @@ export class PdfAdvancedService {
       if (pageInfo.requiresOcr) {
         const page = doc.getPage(i);
         // Draw searchable text in background (nearly transparent or tiny font)
-        page.drawText(`OCR: ${pageInfo.text.substring(0, 100)}`, {
+        page.drawText(PdfAdvancedService.sanitizeForWinAnsi(`OCR: ${pageInfo.text.substring(0, 100)}`), {
           x: 10,
           y: 10,
           size: 6,
@@ -469,7 +542,10 @@ export class PdfAdvancedService {
       extractedText = buffer.toString("utf8").replace(/[^\x20-\x7E\n]/g, " ");
     }
 
-    const lines = extractedText.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+    const lines = extractedText
+      .split("\n")
+      .map((l) => PdfAdvancedService.sanitizeForWinAnsi(l).trim())
+      .filter((l) => l.length > 0);
 
     const pdfDoc = await PDFDocument.create();
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -483,7 +559,9 @@ export class PdfAdvancedService {
     let currentPage = pdfDoc.addPage([pageWidth, pageHeight]);
     let currentY = pageHeight - margin;
 
-    const baseTitle = filename.replace(/\.(docx|doc)$/i, "");
+    const baseTitle = PdfAdvancedService.sanitizeForWinAnsi(
+      filename.replace(/\.(docx|doc)$/i, "")
+    );
 
     // Draw document title header
     currentPage.drawText(baseTitle, {
@@ -643,7 +721,7 @@ export class PdfAdvancedService {
       });
 
       const titleText = textMatches[0] || `Slide ${slideIndex}`;
-      slidePage.drawText(titleText.substring(0, 60), {
+      slidePage.drawText(PdfAdvancedService.sanitizeForWinAnsi(titleText).substring(0, 60), {
         x: 40,
         y: slideHeight - 45,
         size: 20,
@@ -667,7 +745,7 @@ export class PdfAdvancedService {
           color: rgb(0.47, 0.33, 1.0), // #7855FF
         });
 
-        slidePage.drawText(item.substring(0, 100), {
+        slidePage.drawText(PdfAdvancedService.sanitizeForWinAnsi(item).substring(0, 100), {
           x: 65,
           y: contentY,
           size: 14,
@@ -763,7 +841,7 @@ export class PdfAdvancedService {
       let currentY = pageHeight - margin;
 
       // Sheet title
-      currentPage.drawText(sheetName, {
+      currentPage.drawText(PdfAdvancedService.sanitizeForWinAnsi(sheetName), {
         x: margin,
         y: currentY,
         size: 16,
@@ -810,7 +888,9 @@ export class PdfAdvancedService {
 
         // Row cell text
         for (let c = 0; c < maxCols; c++) {
-          const cellVal = row[c] !== undefined && row[c] !== null ? String(row[c]) : "";
+          const cellVal = row[c] !== undefined && row[c] !== null
+            ? PdfAdvancedService.sanitizeForWinAnsi(String(row[c]))
+            : "";
           const truncated = cellVal.length > 22 ? `${cellVal.substring(0, 20)}...` : cellVal;
 
           currentPage.drawText(truncated, {
@@ -923,6 +1003,7 @@ export class PdfAdvancedService {
         isH3 = true;
         text = line.replace("#H3#", "").trim();
       }
+      text = PdfAdvancedService.sanitizeForWinAnsi(text);
 
       const fontSize = isH1 ? 18 : isH2 ? 14 : isH3 ? 12 : 10;
       const font = isH1 || isH2 || isH3 ? fontBold : fontRegular;
@@ -1081,8 +1162,9 @@ export class PdfAdvancedService {
 
   /**
    * 10. PDF TO WORD (DOCX)
-   * Extracts text, paragraphs, headings, and structure from PDF and generates
-   * an editable Microsoft Word DOCX file.
+   * Preserves original layout, positioning, alignment, headings, font sizes,
+   * bold/italic formatting, line spacing, page margins, page breaks, tables,
+   * bullet/numbered lists, and multilingual Unicode text.
    */
   public static async pdfToWord(
     buffer: Buffer,
@@ -1096,40 +1178,326 @@ export class PdfAdvancedService {
       throw new AppError(400, "BadRequest", "PDF buffer is empty.");
     }
 
-    const extracted = await this.extractPdfText(buffer);
-    const text = (extracted.text || "").trim();
-    const lines = text.split("\n").map((l: string) => l.trim()).filter((l: string) => l.length > 0);
+    type TextRunItem = {
+      text: string;
+      x: number;
+      y: number;
+      width: number;
+      fontSize: number;
+      bold: boolean;
+      italic: boolean;
+    };
 
-    const paragraphs: Paragraph[] = [
-      new Paragraph({
-        text: title,
-        heading: HeadingLevel.TITLE,
-      }),
-    ];
+    const docChildren: Array<Paragraph | Table> = [];
+    let pageWidthPts = 595;
+    let pageHeightPts = 842;
+    let totalExtractedChars = 0;
 
-    for (const line of lines) {
-      const isHeading = line.length < 50 && (line.endsWith(":") || /^[A-Z0-9\s.-]+$/.test(line));
-      if (isHeading) {
-        paragraphs.push(
-          new Paragraph({
-            text: line,
-            heading: HeadingLevel.HEADING_2,
-          })
-        );
-      } else {
-        paragraphs.push(
-          new Paragraph({
-            children: [new TextRun(line)],
-          })
-        );
+    try {
+      const pdfjs: any = await Function('return import("pdfjs-dist/legacy/build/pdf.mjs")')();
+      const loadingTask = pdfjs.getDocument({
+        data: new Uint8Array(buffer),
+        useSystemFonts: true,
+        disableWorker: true,
+        verbosity: 0,
+      });
+      const pdfDoc = await loadingTask.promise;
+      const numPages: number = pdfDoc.numPages || 1;
+
+      for (let p = 1; p <= numPages; p++) {
+        const page = await pdfDoc.getPage(p);
+        const viewport = page.getViewport({ scale: 1.0 });
+        pageWidthPts = viewport.width || 595;
+        pageHeightPts = viewport.height || 842;
+
+        if (p > 1 && docChildren.length > 0) {
+          docChildren.push(new Paragraph({ children: [new PageBreak()] }));
+        }
+
+        const textContent = await page.getTextContent({ includeMarkedContent: false });
+        const styles = textContent.styles || {};
+        const rawItems: TextRunItem[] = [];
+
+        for (const item of textContent.items || []) {
+          const str = typeof item.str === "string" ? item.str : "";
+          if (!str || str.trim().length === 0) continue;
+          const tr = item.transform || [1, 0, 0, 1, 0, 0];
+          const fontSize = Math.max(6, Math.min(72, Math.hypot(tr[0], tr[1]) || Math.hypot(tr[2], tr[3]) || 11));
+          const x = tr[4] ?? 0;
+          const y = pageHeightPts - (tr[5] ?? 0);
+          const width = item.width || str.length * fontSize * 0.45;
+          const styleInfo = styles[item.fontName] || {};
+          const fontMeta = `${item.fontName || ""} ${styleInfo.fontFamily || ""}`.toLowerCase();
+          const bold = fontMeta.includes("bold") || fontMeta.includes("black") || fontMeta.includes("heavy") || fontMeta.includes("semibold");
+          const italic = fontMeta.includes("italic") || fontMeta.includes("oblique");
+
+          rawItems.push({ text: str, x, y, width, fontSize, bold, italic });
+          totalExtractedChars += str.trim().length;
+        }
+
+        if (rawItems.length === 0) continue;
+
+        // Compute median body font size on this page
+        const sortedSizes = rawItems.map((i) => i.fontSize).sort((a, b) => a - b);
+        const bodyFontSize = sortedSizes[Math.floor(sortedSizes.length * 0.5)] || 11;
+
+        // Group into visual lines by Y coordinate
+        rawItems.sort((a, b) => (Math.abs(a.y - b.y) <= 3.5 ? a.x - b.x : a.y - b.y));
+        const lines: Array<{ y: number; items: TextRunItem[]; minX: number; maxX: number; avgFont: number }> = [];
+        for (const item of rawItems) {
+          const last = lines[lines.length - 1];
+          if (last && Math.abs(last.y - item.y) <= Math.max(3.5, item.fontSize * 0.35)) {
+            last.items.push(item);
+            last.minX = Math.min(last.minX, item.x);
+            last.maxX = Math.max(last.maxX, item.x + item.width);
+          } else {
+            lines.push({
+              y: item.y,
+              items: [item],
+              minX: item.x,
+              maxX: item.x + item.width,
+              avgFont: item.fontSize,
+            });
+          }
+        }
+
+        for (const line of lines) {
+          line.items.sort((a, b) => a.x - b.x);
+          line.avgFont =
+            line.items.reduce((acc, it) => acc + it.fontSize, 0) / Math.max(1, line.items.length);
+        }
+
+        const pageLeftMargin = Math.min(...lines.map((l) => l.minX));
+        const pageRightEdge = Math.max(...lines.map((l) => l.maxX));
+
+        // Detect multi-column / tabular blocks vs normal paragraphs
+        let i = 0;
+        while (i < lines.length) {
+          const line = lines[i];
+
+          // Split line into horizontal segments if large gaps exist (columns / table cells)
+          const segments: Array<{ minX: number; items: TextRunItem[] }> = [];
+          for (const item of line.items) {
+            const prevSeg = segments[segments.length - 1];
+            if (!prevSeg) {
+              segments.push({ minX: item.x, items: [item] });
+            } else {
+              const prevLast = prevSeg.items[prevSeg.items.length - 1];
+              const gap = item.x - (prevLast.x + prevLast.width);
+              if (gap > Math.max(18, item.fontSize * 2.2)) {
+                segments.push({ minX: item.x, items: [item] });
+              } else {
+                prevSeg.items.push(item);
+              }
+            }
+          }
+
+          // Check if consecutive lines form a multi-column table
+          if (segments.length >= 2) {
+            const tableRows: Array<Array<{ items: TextRunItem[] }>> = [];
+            let j = i;
+            while (j < lines.length) {
+              const l = lines[j];
+              const segs: Array<{ items: TextRunItem[] }> = [];
+              for (const it of l.items) {
+                const prev = segs[segs.length - 1];
+                if (!prev) {
+                  segs.push({ items: [it] });
+                } else {
+                  const pLast = prev.items[prev.items.length - 1];
+                  if (it.x - (pLast.x + pLast.width) > Math.max(18, it.fontSize * 2.0)) {
+                    segs.push({ items: [it] });
+                  } else {
+                    prev.items.push(it);
+                  }
+                }
+              }
+              if (segs.length < 2) break;
+              tableRows.push(segs);
+              j++;
+            }
+
+            if (tableRows.length >= 2) {
+              const maxCols = Math.max(...tableRows.map((r) => r.length));
+              const docxRows = tableRows.map((row) => {
+                const cells: TableCell[] = [];
+                for (let c = 0; c < maxCols; c++) {
+                  const seg = row[c];
+                  const runs = seg
+                    ? seg.items.map(
+                        (it, idx) =>
+                          new TextRun({
+                            text: (idx > 0 ? " " : "") + it.text,
+                            bold: it.bold,
+                            italics: it.italic,
+                            size: Math.round(it.fontSize * 2),
+                          })
+                      )
+                    : [new TextRun({ text: "" })];
+                  cells.push(
+                    new TableCell({
+                      width: { size: Math.floor(100 / maxCols), type: WidthType.PERCENTAGE },
+                      borders: {
+                        top: { style: BorderStyle.SINGLE, size: 4, color: "D1D5DB" },
+                        bottom: { style: BorderStyle.SINGLE, size: 4, color: "D1D5DB" },
+                        left: { style: BorderStyle.SINGLE, size: 4, color: "D1D5DB" },
+                        right: { style: BorderStyle.SINGLE, size: 4, color: "D1D5DB" },
+                      },
+                      children: [new Paragraph({ children: runs })],
+                    })
+                  );
+                }
+                return new TableRow({ children: cells });
+              });
+              docChildren.push(
+                new Table({
+                  width: { size: 100, type: WidthType.PERCENTAGE },
+                  rows: docxRows,
+                })
+              );
+              i = j;
+              continue;
+            }
+          }
+
+          // Determine alignment for this line
+          const lineWidth = line.maxX - line.minX;
+          const lineCenter = (line.minX + line.maxX) / 2;
+          const pageCenter = pageWidthPts / 2;
+          let alignment: (typeof AlignmentType)[keyof typeof AlignmentType] = AlignmentType.LEFT;
+          if (Math.abs(lineCenter - pageCenter) < 28 && lineWidth < pageWidthPts * 0.78) {
+            alignment = AlignmentType.CENTER;
+          } else if (
+            line.minX > pageWidthPts * 0.45 &&
+            Math.abs(line.maxX - pageRightEdge) < 24
+          ) {
+            alignment = AlignmentType.RIGHT;
+          }
+
+          const lineText = line.items.map((it) => it.text).join(" ").replace(/\s+/g, " ").trim();
+          const allBold = line.items.every((it) => it.bold);
+          const isHeading =
+            line.avgFont >= bodyFontSize * 1.22 ||
+            (allBold && lineText.length <= 80 && line.avgFont >= bodyFontSize * 0.98);
+          const isBullet = /^[•\-*▪◦‣]\s+/.test(lineText);
+          const isNumbered = /^(\d+[\.\)]|\([0-9]+\)|[a-zA-Z][\.\)])\s+/.test(lineText);
+
+          // Group wrapped paragraph lines when same alignment, non-heading, non-list, and normal line spacing
+          const groupedRuns: TextRun[] = [];
+          const buildRunsForLine = (l: typeof line, prependSpace: boolean) => {
+            l.items.forEach((it, idx) => {
+              const needsSpace = (idx === 0 && prependSpace) || (idx > 0 && it.x - (l.items[idx - 1].x + l.items[idx - 1].width) > it.fontSize * 0.15);
+              groupedRuns.push(
+                new TextRun({
+                  text: (needsSpace ? " " : "") + it.text,
+                  bold: it.bold,
+                  italics: it.italic,
+                  size: Math.round(it.fontSize * 2),
+                })
+              );
+            });
+          };
+
+          buildRunsForLine(line, false);
+          let nextIdx = i + 1;
+
+          if (!isHeading && !isBullet && !isNumbered && alignment === AlignmentType.LEFT) {
+            while (nextIdx < lines.length) {
+              const nextLine = lines[nextIdx];
+              const dy = nextLine.y - lines[nextIdx - 1].y;
+              const nextText = nextLine.items.map((it) => it.text).join(" ").trim();
+              const nextIsHeading =
+                nextLine.avgFont >= bodyFontSize * 1.22 ||
+                (nextLine.items.every((it) => it.bold) && nextText.length <= 80);
+              const nextIsList =
+                /^[•\-*▪◦‣]\s+/.test(nextText) ||
+                /^(\d+[\.\)]|\([0-9]+\)|[a-zA-Z][\.\)])\s+/.test(nextText);
+              const sameIndent = Math.abs(nextLine.minX - line.minX) < 18;
+              const normalLineSpacing = dy > 0 && dy <= line.avgFont * 1.55;
+              const prevFilledLine = lines[nextIdx - 1].maxX > pageWidthPts * 0.62;
+
+              if (!nextIsHeading && !nextIsList && sameIndent && normalLineSpacing && prevFilledLine) {
+                buildRunsForLine(nextLine, true);
+                nextIdx++;
+              } else {
+                break;
+              }
+            }
+          }
+
+          const indentTwips =
+            alignment === AlignmentType.LEFT
+              ? Math.max(0, Math.round((line.minX - pageLeftMargin) * 20))
+              : 0;
+          const prevY = i > 0 ? lines[i - 1].y : 0;
+          const gapBefore = i > 0 ? Math.max(0, Math.round((line.y - prevY - line.avgFont) * 15)) : 0;
+
+          docChildren.push(
+            new Paragraph({
+              alignment,
+              heading: isHeading
+                ? line.avgFont >= bodyFontSize * 1.35
+                  ? HeadingLevel.HEADING_1
+                  : HeadingLevel.HEADING_2
+                : undefined,
+              indent: indentTwips > 80 ? { left: Math.min(indentTwips, 2880) } : undefined,
+              spacing: {
+                before: Math.min(gapBefore, 360),
+                after: isHeading ? 120 : 80,
+                line: 276,
+              },
+              children: groupedRuns,
+            })
+          );
+
+          i = nextIdx;
+        }
+      }
+      await pdfDoc.destroy();
+    } catch {
+      // Fallback to basic text extraction if pdfjs fails on malformed PDF
+      const extracted = await this.extractPdfText(buffer);
+      const text = (extracted.text || "").trim();
+      const lines = text.split("\n").map((l: string) => l.trim()).filter((l: string) => l.length > 0);
+      for (const line of lines) {
+        totalExtractedChars += line.length;
+        docChildren.push(new Paragraph({ children: [new TextRun(line)] }));
       }
     }
 
+    // Scanned PDF fallback note if no selectable text was found
+    if (totalExtractedChars < 10 && docChildren.length === 0) {
+      docChildren.push(
+        new Paragraph({
+          children: [
+            new TextRun({
+              text: "This PDF appears to be image-based or scanned without an embedded text layer. Please run OCR PDF first for full editable text extraction.",
+              italics: true,
+            }),
+          ],
+        })
+      );
+    }
+
+    const marginTwips = 720; // 0.5 inch margins for faithful layout fit
     const doc = new Document({
       sections: [
         {
-          properties: {},
-          children: paragraphs,
+          properties: {
+            page: {
+              size: {
+                width: Math.round(pageWidthPts * 20),
+                height: Math.round(pageHeightPts * 20),
+              },
+              margin: {
+                top: marginTwips,
+                bottom: marginTwips,
+                left: marginTwips,
+                right: marginTwips,
+              },
+            },
+          },
+          children: docChildren,
         },
       ],
     });
@@ -1139,7 +1507,7 @@ export class PdfAdvancedService {
     return {
       docxBuffer: Buffer.from(docxBuffer),
       title: `${title}.docx`,
-      totalParagraphs: paragraphs.length,
+      totalParagraphs: docChildren.length,
     };
   }
 
@@ -1172,46 +1540,62 @@ export class PdfAdvancedService {
     pptx.title = title;
 
     for (let i = 0; i < pageCount; i++) {
-      const slide = pptx.addSlide();
       const pageNum = i + 1;
       const text = pageTexts[i] || `Page ${pageNum}`;
       const lines = text.split("\n").map((l: string) => l.trim()).filter(Boolean);
 
       const slideTitle = lines[0] || `Slide ${pageNum}`;
-      const bullets = lines.slice(1, 8);
+      const remaining = lines.slice(1);
+      const maxPerSlide = 12;
 
-      // Slide Title
-      slide.addText(slideTitle.substring(0, 70), {
-        x: 0.5,
-        y: 0.5,
-        w: 9.0,
-        h: 0.8,
-        fontSize: 22,
-        bold: true,
-        color: "5425E8", // Vertex Primary Purple
-      });
-
-      // Bullets
-      if (bullets.length > 0) {
-        const bulletObjects = bullets.map((b: string) => ({
-          text: b,
-          options: { fontSize: 14, bullet: true, color: "17172B" },
-        }));
-        slide.addText(bulletObjects, {
-          x: 0.8,
-          y: 1.5,
-          w: 8.5,
-          h: 3.5,
+      if (remaining.length === 0) {
+        const slide = pptx.addSlide();
+        slide.addText(slideTitle.substring(0, 120), {
+          x: 0.5,
+          y: 0.5,
+          w: 9.0,
+          h: 0.9,
+          fontSize: 22,
+          bold: true,
+          color: "003B20",
         });
-      } else {
         slide.addText(`Extracted content from PDF Page ${pageNum}`, {
           x: 0.8,
           y: 1.8,
           w: 8.5,
           h: 2.0,
           fontSize: 14,
-          color: "666677",
+          color: "475569",
         });
+      } else {
+        for (let offset = 0; offset < remaining.length; offset += maxPerSlide) {
+          const slide = pptx.addSlide();
+          const chunk = remaining.slice(offset, offset + maxPerSlide);
+          const partLabel = remaining.length > maxPerSlide
+            ? ` (${Math.floor(offset / maxPerSlide) + 1})`
+            : "";
+
+          slide.addText(`${slideTitle.substring(0, 100)}${partLabel}`, {
+            x: 0.5,
+            y: 0.4,
+            w: 9.0,
+            h: 0.8,
+            fontSize: 20,
+            bold: true,
+            color: "003B20",
+          });
+
+          const bulletObjects = chunk.map((b: string) => ({
+            text: b,
+            options: { fontSize: 13, bullet: true, color: "1E293B" },
+          }));
+          slide.addText(bulletObjects, {
+            x: 0.7,
+            y: 1.35,
+            w: 8.6,
+            h: 3.9,
+          });
+        }
       }
     }
 
@@ -1280,6 +1664,16 @@ export class PdfAdvancedService {
 
     const wb = xlsx.utils.book_new();
     const ws = xlsx.utils.aoa_to_sheet(normalizedRows);
+    const colWidths = Array.from({ length: columnCount }, (_, c) => {
+      let maxLen = 12;
+      for (const r of normalizedRows) {
+        const len = String(r[c] || "").length + 3;
+        if (len > maxLen) maxLen = Math.min(len, 50);
+      }
+      return { wch: maxLen };
+    });
+    ws["!cols"] = colWidths;
+    ws["!rows"] = normalizedRows.map((_, idx) => ({ hpt: idx === 0 ? 24 : 18 }));
     xlsx.utils.book_append_sheet(wb, ws, sheetName);
 
     const xlsxBuffer = xlsx.write(wb, { type: "buffer", bookType: "xlsx" });

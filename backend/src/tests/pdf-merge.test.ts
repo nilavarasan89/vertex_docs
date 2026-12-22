@@ -351,17 +351,57 @@ async function runPdfTestSuite() {
     }
 
     // -------------------------------------------------------------
-    // Scenario 8: Query token support for downloads
+    // Scenario 8: Single-use download ticket replaces legacy ?token= JWTs
     // -------------------------------------------------------------
     try {
-      const res = await fetch(`${baseUrl}/documents/${mergedDocIdUserA}/download?token=${tokenUserA}`);
-      assert(res.status === 200, `Expected 200 via query token, got ${res.status}`);
+      // Legacy JWT in query parameter must be rejected
+      const legacyJwtRes = await fetch(
+        `${baseUrl}/documents/${mergedDocIdUserA}/download?token=${encodeURIComponent(tokenUserA)}`
+      );
+      assert(legacyJwtRes.status === 401, `Expected 401 for ?token= JWT, got ${legacyJwtRes.status}`);
 
-      results.push({ name: "8. Query token support for downloads", passed: true });
-      console.log("PASS: 8. Query token support for downloads");
+      // Unauthorized user cannot mint download ticket for User A's document
+      const crossUserTicketRes = await fetch(
+        `${baseUrl}/documents/${mergedDocIdUserA}/download-ticket`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenUserB}` },
+        }
+      );
+      assert(
+        crossUserTicketRes.status === 403 || crossUserTicketRes.status === 404,
+        `Expected 403/404 for cross-user ticket mint, got ${crossUserTicketRes.status}`
+      );
+
+      // Issue single-use ticket as owner
+      const ticketRes = await fetch(
+        `${baseUrl}/documents/${mergedDocIdUserA}/download-ticket`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenUserA}` },
+        }
+      );
+      assert(ticketRes.status === 201, `Expected 201 issuing ticket, got ${ticketRes.status}`);
+      const ticketBody = (await ticketRes.json()) as any;
+      assert(typeof ticketBody.ticket === "string" && ticketBody.ticket.length === 64, "Expected 64-hex ticket");
+
+      // First use succeeds
+      const firstUse = await fetch(
+        `${baseUrl}/documents/${mergedDocIdUserA}/download?ticket=${encodeURIComponent(ticketBody.ticket)}`
+      );
+      assert(firstUse.status === 200, `Expected 200 via single-use ticket, got ${firstUse.status}`);
+
+      // Replay must be rejected
+      const replayUse = await fetch(
+        `${baseUrl}/documents/${mergedDocIdUserA}/download?ticket=${encodeURIComponent(ticketBody.ticket)}`
+      );
+      assert(replayUse.status === 401, `Expected 401 on ticket replay, got ${replayUse.status}`);
+
+      results.push({ name: "8. Single-use download ticket works once, rejects replay and ?token= JWTs", passed: true });
+      console.log("PASS: 8. Single-use download ticket works once, rejects replay and ?token= JWTs");
     } catch (err: any) {
-      results.push({ name: "8. Query token support for downloads", passed: false, error: err.message });
-      console.error("FAIL: 8. Query token support for downloads -", err.message);
+      results.push({ name: "8. Single-use download ticket works once, rejects replay and ?token= JWTs", passed: false, error: err.message });
+      console.error("FAIL: 8. Single-use download ticket works once, rejects replay and ?token= JWTs -", err.message);
     }
 
     // -------------------------------------------------------------

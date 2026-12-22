@@ -7,8 +7,10 @@ export type SummaryMode =
   | "QUICK"
   | "DETAILED"
   | "BULLET"
-  | "EXECUTIVE"
+  | "PAGE_WISE"
   | "CHAPTER"
+  | "STUDY_NOTES"
+  | "EXECUTIVE"
   | "CUSTOM";
 
 export type TranslationMode =
@@ -89,6 +91,8 @@ export interface SummarizeOptions {
   fileName: string;
   mode: SummaryMode;
   customInstruction?: string;
+  language?: string;
+  summaryLength?: string;
   documentId?: string;
 }
 
@@ -149,6 +153,55 @@ export interface MarkdownResultDto {
 }
 
 export class PdfIntelligenceService {
+  /**
+   * Removes overlapping-layer duplicate lines and immediately repeated tokens/phrases
+   * from extracted PDF or translated text.
+   */
+  public static deduplicateExtractedText(rawText: string): string {
+    if (!rawText || !rawText.trim()) return "";
+    const lines = rawText.split(/\r?\n/);
+    const cleaned: string[] = [];
+    let prevLine: string | null = null;
+
+    for (const line of lines) {
+      let trimmed = line.replace(/[ \t]+/g, " ").trim();
+      if (!trimmed) {
+        if (cleaned.length > 0 && cleaned[cleaned.length - 1] !== "") {
+          cleaned.push("");
+        }
+        continue;
+      }
+
+      const words = trimmed.split(" ");
+      if (words.length >= 2) {
+        for (let unitLen = 1; unitLen <= Math.floor(words.length / 2); unitLen++) {
+          if (words.length % unitLen === 0) {
+            const firstUnit = words.slice(0, unitLen).join(" ");
+            let allMatch = true;
+            for (let pos = unitLen; pos < words.length; pos += unitLen) {
+              if (words.slice(pos, pos + unitLen).join(" ") !== firstUnit) {
+                allMatch = false;
+                break;
+              }
+            }
+            if (allMatch) {
+              trimmed = firstUnit;
+              break;
+            }
+          }
+        }
+      }
+
+      if (prevLine !== null && prevLine === trimmed) {
+        continue;
+      }
+      cleaned.push(trimmed);
+      prevLine = trimmed;
+    }
+
+    return cleaned.join("\n").trim();
+  }
+
   /**
    * Extracts text, page structure, and scanned page detection from PDF buffer.
    */
@@ -256,7 +309,11 @@ export class PdfIntelligenceService {
         break;
       case "BULLET":
         modeInstruction =
-          "Generate a BULLET POINT SUMMARY. Synthesize all essential facts, figures, and data into a clearly categorized bulleted list. Highlight key facts.";
+          "Generate a KEY POINTS (BULLET POINT) SUMMARY. Synthesize all essential facts, figures, and data into a clearly categorized bulleted list. Highlight key facts.";
+        break;
+      case "PAGE_WISE":
+        modeInstruction =
+          "Generate a PAGE-WISE SUMMARY. Summarize each page individually in order (Page 1, Page 2, ...), citing [Page X] markers from the document text.";
         break;
       case "EXECUTIVE":
         modeInstruction =
@@ -266,13 +323,57 @@ export class PdfIntelligenceService {
         modeInstruction =
           "Generate a CHAPTER-WISE / SECTION-WISE SUMMARY. Identify distinct document chapters or thematic sections. Summarize each section individually and include explicit [Page X] citations.";
         break;
+      case "STUDY_NOTES":
+        modeInstruction =
+          "Generate comprehensive STUDY NOTES. Organize into clear concepts, definitions, formulas/key facts, exam-relevant takeaways, and review questions grounded strictly in the document.";
+        break;
       case "CUSTOM":
         modeInstruction = `Follow this custom user instruction strictly:\n"${options.customInstruction || "Summarize the key takeaways."}"`;
         break;
     }
 
+    const rawLang = (options.language || "en").trim();
+    const langKey = rawLang.toLowerCase();
+    const baseLangKey = langKey.split(/[-_\s]/)[0];
+    const isAutoDetect =
+      langKey === "auto" ||
+      langKey === "auto detect" ||
+      langKey === "auto-detect";
+
+    let targetLangName = "English";
+    if (isAutoDetect) {
+      targetLangName = "the same primary language as the document";
+    } else {
+      const matched =
+        SUPPORTED_LANGUAGES[langKey] ||
+        SUPPORTED_LANGUAGES[baseLangKey] ||
+        Object.values(SUPPORTED_LANGUAGES).find(
+          (v) => v.toLowerCase() === langKey || v.toLowerCase() === baseLangKey
+        );
+      if (!matched) {
+        throw new AppError(
+          400,
+          "UnsupportedLanguage",
+          `Summary language '${rawLang}' is not supported. Supported languages: Auto Detect, ${Object.values(SUPPORTED_LANGUAGES).join(", ")}`
+        );
+      }
+      targetLangName = matched;
+    }
+
+    const lengthKey = (options.summaryLength || "").toLowerCase().trim();
+    let lengthInstruction = "";
+    if (lengthKey === "short") {
+      lengthInstruction = "Target length: SHORT (concise, 2-4 key bullet points and brief overview).";
+    } else if (lengthKey === "medium") {
+      lengthInstruction = "Target length: MEDIUM (balanced, 5-8 key bullet points and clear overview).";
+    } else if (lengthKey === "long") {
+      lengthInstruction = "Target length: LONG (comprehensive, 10-15 detailed points covering all sections).";
+    }
+
     const systemPrompt = `You are Vertex AI Document Summarizer.
-Analyze the provided document text and generate an accurate, hallucination-free summary.
+Analyze the provided document text and generate an accurate, hallucination-free summary in ${targetLangName}.
+All fields ("summary", "keyTopics", "importantFindings", "conclusion", and "pageReferences.topic") MUST be written in ${targetLangName}.
+${lengthInstruction}
 Do not invent facts not present in the document.
 Respond in valid JSON format with this exact structure:
 {
@@ -283,20 +384,73 @@ Respond in valid JSON format with this exact structure:
   "pageReferences": [{"page": 1, "topic": "Brief topic"}]
 }`;
 
-    // Limit context window if document is very large (first ~12,000 chars)
-    const truncatedText = fullText.slice(0, 14000);
-    const userPrompt = `${modeInstruction}\n\nDOCUMENT TEXT:\n${truncatedText}`;
+    // Map-reduce chunking for very large documents with bounded concurrency so long PDFs
+    // complete well within HTTP gateway timeouts without silent truncation.
+    const CHUNK_SIZE = 75000;
+    let combinedContext = fullText;
+    if (fullText.length > CHUNK_SIZE) {
+      const chunks: string[] = [];
+      for (let i = 0; i < fullText.length && chunks.length < 6; i += CHUNK_SIZE) {
+        chunks.push(fullText.slice(i, i + CHUNK_SIZE));
+      }
+      const chunkNotes: string[] = [];
+      const batchSize = 2;
+      for (let start = 0; start < chunks.length; start += batchSize) {
+        const batch = chunks.slice(start, start + batchSize);
+        const batchResults = await Promise.allSettled(
+          batch.map((chunk, offset) => {
+            const idx = start + offset;
+            const chunkPrompt = `Extract all key facts, headings, page markers, and section details from part ${idx + 1} of ${chunks.length} of the document "${options.fileName}". Preserve [Page X] references and do not omit important details.\n\nPART ${idx + 1}:\n${chunk}`;
+            return AiProviderManager.generateCompletion(chunkPrompt, {
+              systemPrompt: `You are Vertex AI Document Analyzer. Extract faithful, structured notes in ${targetLangName} without hallucinating.`,
+              temperature: 0.1,
+              maxTokens: 1500,
+              timeoutMs: 45000,
+            });
+          })
+        );
+        batchResults.forEach((res, offset) => {
+          if (res.status === "fulfilled" && res.value.text?.trim()) {
+            chunkNotes.push(`--- PART ${start + offset + 1}/${chunks.length} ---\n${res.value.text.trim()}`);
+          }
+        });
+      }
+      if (chunkNotes.length === 0) {
+        throw new AppError(
+          504,
+          "AiSummaryTimeout",
+          "AI summarization timed out while analyzing document chunks. Please try again or summarize a smaller page range."
+        );
+      }
+      combinedContext = chunkNotes.join("\n\n");
+    }
+
+    const userPrompt = `${modeInstruction}\nOutput Language: ${targetLangName}\n\nDOCUMENT TEXT:\n${combinedContext}`;
 
     const completion = await AiProviderManager.generateCompletion(userPrompt, {
       systemPrompt,
       responseFormat: "json",
       temperature: 0.2,
       maxTokens: 2500,
+      timeoutMs: 60000,
     });
+
+    if (!completion.text || completion.text.trim().length === 0) {
+      throw new AppError(
+        502,
+        "EmptySummaryResponse",
+        "AI provider returned an empty summary. Please try again."
+      );
+    }
 
     let parsedResponse: any = {};
     try {
-      parsedResponse = JSON.parse(completion.text);
+      const cleanedJson = completion.text
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      parsedResponse = JSON.parse(cleanedJson);
     } catch {
       // Fallback if provider didn't return strict JSON
       parsedResponse = {
@@ -406,10 +560,12 @@ Respond in valid JSON format with this exact structure:
       }
 
       sourceText = targetPages
-        .map((p) => `--- Page ${p.pageNumber} ---\n${p.text}`)
+        .map((p) => `--- Page ${p.pageNumber} ---\n${this.deduplicateExtractedText(p.text)}`)
         .join("\n\n");
       pageRefs = targetPages.map((p) => p.pageNumber);
     }
+
+    sourceText = this.deduplicateExtractedText(sourceText);
 
     if (!sourceText.trim()) {
       throw new AppError(
@@ -427,16 +583,23 @@ Respond in valid JSON format with this exact structure:
       );
     }
 
-    const systemPrompt = `You are a professional multilingual document translator for Vertex Docs.
-Translate text accurately from ${options.sourceLanguage === "auto" ? "the detected source language" : options.sourceLanguage} into ${targetLangName}.
-CRITICAL RULES:
-1. Preserve all Unicode formatting, numbers, bullet points, and headings.
-2. If translating to Indian languages (Tamil, Hindi, Telugu, etc.), use natural, grammatically correct script with zero character corruption.
-3. Preserve page marker lines (e.g. --- Page X ---) intact.
-4. If mode is SIMPLIFIED, provide the translation followed by a brief simplified explanatory summary in ${targetLangName}.
-5. Do not omit text.`;
+    const rawSource = (options.sourceLanguage || "auto").trim().toLowerCase();
+    const sourceLangName =
+      rawSource === "auto"
+        ? "the detected source language"
+        : SUPPORTED_LANGUAGES[rawSource] || options.sourceLanguage;
 
-    const maxChunkChars = 9000;
+    const systemPrompt = `You are a professional multilingual document translator for Vertex Docs.
+Translate text accurately from ${sourceLangName} into ${targetLangName}.
+CRITICAL RULES:
+1. Preserve all Unicode formatting, numbers, dates, identification numbers, email addresses, URLs, bullet points, and headings verbatim without altering or inventing personal data.
+2. If translating to Indian languages (Tamil, Hindi, Telugu, etc.), use natural, grammatically correct script with zero character corruption or unnatural literal word-by-word repetition.
+3. Never duplicate or repeat words, phrases, or paragraphs that appear once in the source text.
+4. Preserve page marker lines (e.g. --- Page X ---) intact and maintain paragraph breaks.
+5. If mode is SIMPLIFIED, provide the translation followed by a brief simplified explanatory summary in ${targetLangName}.
+6. Do not omit text or truncate sentences.`;
+
+    const maxChunkChars = 3500;
     const chunks: string[] = [];
     if (sourceText.length <= maxChunkChars) {
       chunks.push(sourceText);
@@ -462,7 +625,8 @@ CRITICAL RULES:
       const completion = await AiProviderManager.generateCompletion(userPrompt, {
         systemPrompt,
         temperature: 0.1,
-        maxTokens: 3000,
+        maxTokens: 4096,
+        timeoutMs: 90000,
       });
       if (completion.text && completion.text.trim().length > 0) {
         translatedChunks.push(completion.text.trim());
@@ -470,7 +634,7 @@ CRITICAL RULES:
     }
 
     const durationMs = Date.now() - startTime;
-    const translatedText = translatedChunks.join("\n\n").trim();
+    const translatedText = this.deduplicateExtractedText(translatedChunks.join("\n\n"));
 
     if (!translatedText) {
       throw new AppError(

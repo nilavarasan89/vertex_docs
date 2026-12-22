@@ -34,6 +34,7 @@ import {
   isAdminRole,
   resolveEffectivePermissions,
 } from "../config/admin-rbac";
+import { evaluateCloudAccess } from "../middlewares/subscription.middleware";
 
 // Precomputed valid bcrypt hash for constant-time comparison when email is not found
 // Prevents user enumeration via timing attack
@@ -47,16 +48,39 @@ export class AuthService {
    * Registers a new user with email and hashed password, and establishes initial session tokens.
    */
   public static async register(input: RegisterInput): Promise<RegisterResponse> {
-    const isProduction = (env.NODE_ENV || "development").toLowerCase() === "production";
     const isLegalApproved = Boolean(env.LEGAL_DOCUMENTS_APPROVED);
+    const isPublicRegistrationEnabled = Boolean(env.ALLOW_PUBLIC_REGISTRATION);
+    const isStagingRegistrationEnabled = Boolean(env.ALLOW_STAGING_REGISTRATION);
 
-    // Hard gate: Do not permit public production registration with unapproved draft legal documents
-    if (isProduction && !isLegalApproved) {
+    // Block registration only when public registration is explicitly disabled via ALLOW_PUBLIC_REGISTRATION=false
+    if (!isPublicRegistrationEnabled && !isStagingRegistrationEnabled) {
       throw new AppError(
         503,
         "ServiceUnavailable",
-        "Public account registration is temporarily paused pending formal legal document publication."
+        "Public account registration is currently disabled. Please contact support."
       );
+    }
+
+    // Optional staging allowlist: applies when open public registration is disabled and staging allowlist is set
+    const allowlistRaw = (env.STAGING_ALLOWED_EMAILS || "").trim();
+    if (!isPublicRegistrationEnabled && isStagingRegistrationEnabled && allowlistRaw.length > 0) {
+      const normalizedEmail = input.email.trim().toLowerCase();
+      const allowedEntries = allowlistRaw
+        .split(",")
+        .map((entry) => entry.trim().toLowerCase())
+        .filter((entry) => entry.length > 0);
+      const isAllowed = allowedEntries.some((entry) =>
+        entry.startsWith("@")
+          ? normalizedEmail.endsWith(entry)
+          : normalizedEmail === entry
+      );
+      if (!isAllowed) {
+        throw new AppError(
+          403,
+          "Forbidden",
+          "Staging registration is restricted to approved tester emails. Please contact your team lead for access."
+        );
+      }
     }
 
     const existing = await prisma.user.findUnique({
@@ -197,9 +221,7 @@ export class AuthService {
     await PresenceService.recordHeartbeat(user.id).catch(() => {});
     adminEventsBus.emitDomainEvent("USER_REGISTERED");
 
-    const hasCloudAccess =
-      (user.storagePlan || "").toUpperCase() === "SUBSCRIPTION" &&
-      (user.subscriptionStatus || "").toUpperCase() === "ACTIVE";
+    const hasCloudAccess = evaluateCloudAccess(user).hasCloudAccess;
 
     return {
       message: "User registered successfully",
@@ -384,21 +406,7 @@ export class AuthService {
       });
     }
 
-    const plan = (user.storagePlan || "FREE").toUpperCase();
-    const status = (user.subscriptionStatus || "FREE").toUpperCase();
-    const isPaidPlan =
-      plan === "SUBSCRIPTION" ||
-      plan === "PRO_MONTHLY" ||
-      plan === "PRO_YEARLY" ||
-      status === "ACTIVE";
-    const now = new Date();
-    const hasPastExpiry = user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < now;
-    const isExpired =
-      status === "EXPIRED" ||
-      hasPastExpiry ||
-      (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
-
-    const hasCloudAccess = isPaidPlan && !isExpired && status !== "FREE";
+    const hasCloudAccess = evaluateCloudAccess(user).hasCloudAccess;
     const adminPermissions = isAdminRole(user.role)
       ? [
           ...resolveEffectivePermissions(
@@ -603,23 +611,10 @@ export class AuthService {
       },
     });
 
-    const plan = (user.storagePlan || "FREE").toUpperCase();
-    const status = (user.subscriptionStatus || "FREE").toUpperCase();
-    const isPaidPlan =
-      plan === "SUBSCRIPTION" ||
-      plan === "PRO_MONTHLY" ||
-      plan === "PRO_YEARLY" ||
-      status === "ACTIVE";
-    const now = new Date();
-    const hasPastExpiry = user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < now;
-    const isExpired =
-      status === "EXPIRED" ||
-      hasPastExpiry ||
-      (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
     await PresenceService.recordHeartbeat(user.id).catch(() => {});
     adminEventsBus.emitDomainEvent("USER_LOGIN");
 
-    const hasCloudAccess = isPaidPlan && !isExpired && status !== "FREE";
+    const hasCloudAccess = evaluateCloudAccess(user).hasCloudAccess;
 
     return {
       message: "Google authentication successful",
@@ -696,6 +691,9 @@ export class AuthService {
           tokenHash: newHash,
           userId: existingToken.userId,
           expiresAt: newExpiresAt,
+          deviceInfo: existingToken.deviceInfo,
+          ipAddress: existingToken.ipAddress,
+          lastActiveAt: new Date(),
         },
       }),
     ]);
@@ -793,20 +791,7 @@ export class AuthService {
       throw new AppError(404, "NotFound", "User not found or inactive");
     }
 
-    const plan = (user.storagePlan || "FREE").toUpperCase();
-    const status = (user.subscriptionStatus || "FREE").toUpperCase();
-    const isPaidPlan =
-      plan === "SUBSCRIPTION" ||
-      plan === "PRO_MONTHLY" ||
-      plan === "PRO_YEARLY" ||
-      status === "ACTIVE";
-    const now = new Date();
-    const hasPastExpiry = user.subscriptionExpiresAt !== null && user.subscriptionExpiresAt < now;
-    const isExpired =
-      status === "EXPIRED" ||
-      hasPastExpiry ||
-      (status === "CANCELLED" && (user.subscriptionExpiresAt === null || hasPastExpiry));
-    const hasCloudAccess = isPaidPlan && !isExpired && status !== "FREE";
+    const hasCloudAccess = evaluateCloudAccess(user).hasCloudAccess;
 
     return {
       id: user.id,

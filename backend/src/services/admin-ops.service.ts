@@ -627,6 +627,7 @@ export class AdminOpsService {
   public static getSystemSettings() {
     return {
       nodeEnv: env.NODE_ENV,
+      publicRegistrationEnabled: env.ALLOW_PUBLIC_REGISTRATION,
       legalDocumentsApproved: env.LEGAL_DOCUMENTS_APPROVED,
       aiProvider: env.AI_PROVIDER,
       ollamaModel: env.OLLAMA_MODEL,

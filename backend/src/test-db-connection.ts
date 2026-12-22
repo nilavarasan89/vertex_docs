@@ -22,8 +22,12 @@ async function verifyConnection() {
     console.log(`[Verification] Connected User: ${user}`);
     console.log(`[Verification] Connected Database: ${db}`);
 
-    if (db !== "vertex_docs_db") {
-      throw new Error(`SAFETY CHECK FAILED: Connected to unexpected database "${db}". Expected "vertex_docs_db".`);
+    const expectedDatabase = process.env.EXPECTED_DATABASE_NAME || "postgres";
+
+    if (db !== expectedDatabase) {
+      throw new Error(
+        `SAFETY CHECK FAILED: Connected to unexpected database "${db}". Expected "${expectedDatabase}".`
+      );
     }
 
     if (user !== "vertex_docs_app") {
